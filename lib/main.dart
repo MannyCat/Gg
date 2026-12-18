@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -27,6 +27,7 @@ class NeoApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Grustnogram Neo', debugShowCheckedModeBanner: false,
+    builder: (context, child) => MaterialUiCompatibilityBridge(child: child!),
     theme: ThemeData(
       brightness: Brightness.dark, scaffoldBackgroundColor: ink,
       colorScheme: const ColorScheme.dark(primary: Colors.white, surface: panel),
@@ -296,5 +297,5 @@ class _PublicProfileState extends State<PublicProfile> {
   Map<String, dynamic>? profile; String? error; bool busy = false;
   @override void initState() { super.initState(); load(); }
   Future<void> load() async { try { final u = await Api.user(widget.nickname); if (mounted) setState(() => profile = u); } catch (e) { if (mounted) setState(() => error = cleanError(e)); } }
-  @override Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: Text('@${widget.nickname}')), body: profile == null ? Center(child: Text(error ?? 'Загружаем профиль…', style: const TextStyle(color: muted))) : ListView(padding: const EdgeInsets.all(22), children: [Center(child: CircleAvatar(radius: 45, backgroundColor: Colors.white12, child: Text((profile!['name'] ?? widget.nickname).toString()[0].toUpperCase(), style: const TextStyle(fontSize: 30)))), const SizedBox(height: 16), Center(child: Text((profile!['name'] ?? widget.nickname).toString(), style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800))), Center(child: Text('@${profile!['nickname'] ?? widget.nickname}', style: const TextStyle(color: muted))), const SizedBox(height: 16), Text((profile!['about'] ?? profile!['bio'] ?? '').toString(), textAlign: TextAlign.center), const SizedBox(height: 22), FilledButton(onPressed: busy ? null : () async { final id = profile!['id'] ?? profile!['user_id']; if (id == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('В профиле нет ID пользователя.'))); return; } setState(() => busy = true); try { await Api.follow(id); if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Запрос на подписку отправлен.'))); } catch (e) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cleanError(e)))); } finally { if (mounted) setState(() => busy = false); } }, child: Text(busy ? 'Отправляем…' : 'Подписаться'))]));
+  @override Widget build(BuildContext context) => Scaffold(appBar: AppBar(title: Text('@${widget.nickname}')), body: profile == null ? Center(child: Text(error ?? 'Загружаем профиль…', style: const TextStyle(color: muted))) : ListView(padding: const EdgeInsets.all(22), children: [Center(child: CircleAvatar(radius: 45, backgroundColor: Colors.white12, child: Text((profile!['name'] ?? widget.nickname).toString()[0].toUpperCase(), style: const TextStyle(fontSize: 30)))), const SizedBox(height: 16), Center(child: Text((profile!['name'] ?? widget.nickname).toString(), style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800))), Center(child: Text('@${profile!['nickname'] ?? widget.nickname}', style: const TextStyle(color: muted))), const SizedBox(height: 16), Text((profile!['about'] ?? profile!['bio'] ?? '').toString(), textAlign: TextAlign.center), const SizedBox(height: 22), FilledButton(onPressed: busy ? null : () async { final id = profile!['id'] ?? profile!['user_id']; if (id == null) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('В профиле нет ID пользователя.'))); return; } setState(() => busy = true); try { await Api.follow(id); if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Запрос на подписку отправлен.'))); } catch (e) { if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(cleanError(e)))); } finally { if (mounted) setState(() => busy = false); } }, child: Text(busy ? 'Отправляем…' : 'Подписаться'))]));
 }
