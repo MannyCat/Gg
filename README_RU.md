@@ -4,7 +4,7 @@
 
 ## В проекте
 
-- Авторизация через `POST https://api.grustnogram.ru/sessions`.
+- Авторизация через `POST https://api.grustnogram.ru/sessions?v=2` с form-urlencoded полями `email` и `password`; токен читается из `data.access_token`, затем проверяется `GET /users/self`. Этот контракт сверялся с [публичной клиентской интеграцией](https://github.com/herma123/grustnogramPythonAPI/blob/0f34c6ee54af59d840cbf02c506e8a4df18fb01d/client.py), а не с официальной спецификацией Grustnogram.
 - Токен сессии хранится через `flutter_secure_storage`; пароль приложение не сохраняет.
 - Загрузка собственного профиля: `GET /users/self`.
 - Экран ленты с запросом `GET /posts` (актуальный контракт этого маршрута не удалось проверить).

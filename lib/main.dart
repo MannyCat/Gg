@@ -43,29 +43,62 @@ class Api {
   static const media = 'https://media.grustnogram.ru/cors.php';
   static const storage = FlutterSecureStorage();
 
-  static Future<Map<String, dynamic>> _decode(http.Response r) async {
+  static List<String> _fieldNames(Object? value) {
+    if (value is! Map) return [];
+    final names = value.keys.map((key) => key.toString()).toList();
+    names.sort();
+    return names;
+  }
+
+  static Future<Map<String, dynamic>> _decode(http.Response r, {String? diagnosticContext}) async {
     dynamic decoded;
-    try { decoded = jsonDecode(utf8.decode(r.bodyBytes)); }
-    catch (_) { throw Exception('Сервер вернул непонятный ответ (${r.statusCode}).'); }
+    try {
+      decoded = jsonDecode(utf8.decode(r.bodyBytes));
+    } catch (_) {
+      if (diagnosticContext != null) {
+        debugPrint('[auth] $diagnosticContext HTTP ${r.statusCode}; response_fields=[]; error=invalid_json');
+      }
+      throw Exception('Сервер вернул непонятный ответ (${r.statusCode}).');
+    }
     String? serverError;
     if (decoded is Map) {
       for (final field in ['err_msg', 'error', 'message']) {
         final rawError = decoded[field];
         if (rawError is List) {
           final messages = rawError
-              .where((value) => value != null && value != false)
-              .map((value) => value.toString().trim())
-              .where((value) => value.isNotEmpty)
+              .whereType<String>()
+              .map((value) => value.trim())
+              .where((value) => value.isNotEmpty && value.toLowerCase() != 'null')
               .toList();
           if (messages.isNotEmpty) {
             serverError = messages.join('\n');
             break;
           }
-        } else if (rawError is String && rawError.trim().isNotEmpty) {
+        } else if (rawError is String &&
+            rawError.trim().isNotEmpty &&
+            rawError.trim().toLowerCase() != 'null') {
           serverError = rawError.trim();
           break;
         }
       }
+    }
+    if (diagnosticContext != null) {
+      final data = decoded is Map ? decoded['data'] : null;
+      final errorFields = decoded is Map
+          ? ['err_msg', 'error', 'message']
+              .where((field) => decoded.containsKey(field))
+              .toList()
+          : <String>[];
+      final errorDescription = serverError != null
+          ? 'server_error_present'
+          : (r.statusCode < 200 || r.statusCode >= 300
+              ? 'http_error_without_message'
+              : 'none');
+      debugPrint(
+        '[auth] $diagnosticContext HTTP ${r.statusCode}; '
+        'response_fields=${_fieldNames(decoded)}; data_fields=${_fieldNames(data)}; '
+        'error_fields=$errorFields; error=$errorDescription',
+      );
     }
     if (r.statusCode < 200 || r.statusCode >= 300) {
       throw Exception(serverError ?? 'Ошибка сервера ${r.statusCode}.');
@@ -88,7 +121,10 @@ class Api {
       case 'DELETE': response = await http.delete(uri, headers: headers, body: encoded).timeout(const Duration(seconds: 30)); break;
       default: response = await http.get(uri, headers: headers).timeout(const Duration(seconds: 30));
     }
-    return _decode(response);
+    return _decode(
+      response,
+      diagnosticContext: path == '/users/self' ? 'GET /users/self' : null,
+    );
   }
 
   static dynamic payload(Map<String, dynamic> response) => response.containsKey('data') ? response['data'] : response;
@@ -104,14 +140,23 @@ class Api {
   }
 
   static Future<void> login(String email, String password) async {
-    // The public integration uses JSON bytes with this legacy content type.
-    final r = await http.post(Uri.parse('$base/sessions'),
-      headers: {'accept': 'application/json', 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'GrustnogramNeo/0.4'},
-      body: jsonEncode({'email': email, 'password': password})).timeout(const Duration(seconds: 30));
-    final response = await _decode(r);
+    final uri = Uri.parse('$base/sessions').replace(queryParameters: {'v': '2'});
+    debugPrint(
+      '[auth] POST /sessions?v=2 '
+      'content-type=application/x-www-form-urlencoded; charset=utf-8',
+    );
+    final r = await http.post(
+      uri,
+      headers: {'accept': 'application/json', 'user-agent': 'GrustnogramNeo/0.4'},
+      body: {'email': email, 'password': password},
+    ).timeout(const Duration(seconds: 30));
+    final response = await _decode(r, diagnosticContext: 'POST /sessions?v=2');
     final data = response['data'] ?? response;
-    if (data is! Map || data['access_token'] == null) throw Exception('Сервер не вернул токен авторизации.');
-    await storage.write(key: 'access_token', value: data['access_token'].toString());
+    final token = data is Map ? data['access_token'] : null;
+    if (token is! String || token.trim().isEmpty || token.trim().toLowerCase() == 'null') {
+      throw Exception('Сервер не вернул токен авторизации.');
+    }
+    await storage.write(key: 'access_token', value: token);
   }
   static Future<Map<String, dynamic>> me() async {
     final d = payload(await request('/users/self'));
@@ -219,7 +264,13 @@ class _LoginState extends State<Login> {
 
 InputDecoration _dec(String hint) => InputDecoration(hintText: hint, hintStyle: const TextStyle(color: Colors.white38), filled: true, fillColor: panel, border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none), contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18));
 Widget _input(TextEditingController c, String hint, {TextInputType keyboard = TextInputType.text}) => TextField(controller: c, keyboardType: keyboard, autocorrect: false, style: const TextStyle(color: Colors.white), decoration: _dec(hint));
-String cleanError(Object e) => e.toString().replaceFirst('Exception: ', '');
+String cleanError(Object e) {
+  final message = e.toString().replaceFirst(RegExp(r'^(Exception|FormatException): '), '').trim();
+  if (message.isEmpty || message.toLowerCase() == 'null') {
+    return 'Не удалось войти. Проверьте данные и повторите попытку.';
+  }
+  return message;
+}
 String? _postImage(Map p) { final m = p['media']; if (m is List && m.isNotEmpty) { final v = m.first; if (v is Map) return (v['url'] ?? v['src']).toString(); return v.toString(); } return (p['image'] ?? p['photo'] ?? p['image_url'])?.toString(); }
 String _postId(Map p) => (p['id'] ?? p['post_id'] ?? '').toString();
 
