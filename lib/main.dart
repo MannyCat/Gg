@@ -16,7 +16,8 @@ void main() async {
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: ink, statusBarIconBrightness: Brightness.light,
-    navigationBarColor: ink, navigationBarIconBrightness: Brightness.light,
+    systemNavigationBarColor: ink,
+    systemNavigationBarIconBrightness: Brightness.light,
   ));
   runApp(const NeoApp());
 }

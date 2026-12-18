@@ -35,6 +35,9 @@ jobs:
       - name: Generate Android host project
         run: flutter create --platforms=android --org=ru.grustnogramneo --project-name=grustnogram_neo .
 
+      - name: Remove generated test scaffold
+        run: rm -rf test
+
       - name: Apply Android manifest
         run: cp config/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
