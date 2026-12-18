@@ -49,11 +49,22 @@ class Api {
     catch (_) { throw Exception('Сервер вернул непонятный ответ (${r.statusCode}).'); }
     String? serverError;
     if (decoded is Map) {
-      final rawError = decoded['err_msg'] ?? decoded['error'] ?? decoded['message'];
-      if (rawError is List && rawError.isNotEmpty) {
-        serverError = rawError.map((e) => e.toString()).join('\n');
-      } else if (rawError is String && rawError.trim().isNotEmpty) {
-        serverError = rawError.trim();
+      for (final field in ['err_msg', 'error', 'message']) {
+        final rawError = decoded[field];
+        if (rawError is List) {
+          final messages = rawError
+              .where((value) => value != null && value != false)
+              .map((value) => value.toString().trim())
+              .where((value) => value.isNotEmpty)
+              .toList();
+          if (messages.isNotEmpty) {
+            serverError = messages.join('\n');
+            break;
+          }
+        } else if (rawError is String && rawError.trim().isNotEmpty) {
+          serverError = rawError.trim();
+          break;
+        }
       }
     }
     if (r.statusCode < 200 || r.statusCode >= 300) {
@@ -97,7 +108,8 @@ class Api {
     final r = await http.post(Uri.parse('$base/sessions'),
       headers: {'accept': 'application/json', 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'GrustnogramNeo/0.4'},
       body: jsonEncode({'email': email, 'password': password})).timeout(const Duration(seconds: 30));
-    final data = payload(await _decode(r));
+    final response = await _decode(r);
+    final data = response['data'] ?? response;
     if (data is! Map || data['access_token'] == null) throw Exception('Сервер не вернул токен авторизации.');
     await storage.write(key: 'access_token', value: data['access_token'].toString());
   }
