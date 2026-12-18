@@ -93,7 +93,7 @@ class _PublicProfileState extends State<PublicProfile> {
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
-        Center(child: avatar(name, radius: 45, fontSize: 30)),
+        Center(child: avatar(name, radius: 45, fontSize: 30, url: avatarUrl(u))),
         const SizedBox(height: 16),
         Center(
           child: Text(name,
@@ -251,7 +251,7 @@ class _UserListScreenState extends State<UserListScreen> {
           final nick = text(u, ['nickname']);
           final name = text(u, ['name'], nick);
           return ListTile(
-            leading: avatar(name),
+            leading: avatar(name, url: avatarUrl(u)),
             title: Text(name),
             subtitle: Text('@$nick', style: const TextStyle(color: muted)),
             onTap: nick.isEmpty

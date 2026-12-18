@@ -28,7 +28,7 @@ class Api {
   static const media = 'https://media.grustnogram.ru/cors.php';
   static const storage = FlutterSecureStorage();
   static const _timeout = Duration(seconds: 30);
-  static const _agent = 'GrustnogramNeo/0.5';
+  static const _agent = 'GrustnogramNeo/0.6';
 
   // ---------- низкий уровень ----------
 

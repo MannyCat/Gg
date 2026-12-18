@@ -110,7 +110,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   showAboutDialog(
                     context: context,
                     applicationName: 'Grustnogram Neo',
-                    applicationVersion: '0.5.0',
+                    applicationVersion: '0.6.0',
                     children: const [
                       Text('Неофициальный независимый клиент Grustnogram.'),
                     ],
@@ -291,7 +291,7 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.all(22),
       children: [
         const SizedBox(height: 25),
-        Center(child: avatar(name, radius: 48, fontSize: 32)),
+        Center(child: avatar(name, radius: 48, fontSize: 32, url: avatarUrl(u))),
         const SizedBox(height: 16),
         Center(
           child: Text(name,

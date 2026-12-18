@@ -74,9 +74,71 @@ String? postImage(Map p) {
 
 String postId(Map p) => text(p, ['id', 'post_id']);
 
-Widget avatar(String label, {double radius = 17, double? fontSize}) =>
-    CircleAvatar(
-      radius: radius,
-      backgroundColor: Colors.white12,
-      child: Text(initial(label), style: TextStyle(fontSize: fontSize)),
-    );
+/// Ссылка на аватарку, если сервер её отдал (имя поля не подтверждено).
+String? avatarUrl(Map m) =>
+    pick(m, ['avatar', 'avatar_url', 'photo', 'image'])?.toString();
+
+/// Аватарка: буква имени, поверх неё картинка, если есть корректная ссылка.
+Widget avatar(String label,
+    {double radius = 17, double? fontSize, String? url}) {
+  final u = (url != null && url.startsWith('http')) ? url : null;
+  return CircleAvatar(
+    radius: radius,
+    backgroundColor: Colors.white12,
+    foregroundImage: u == null ? null : NetworkImage(u),
+    onForegroundImageError: u == null ? null : (_, __) {},
+    child: Text(initial(label), style: TextStyle(fontSize: fontSize)),
+  );
+}
+
+/// Время из ISO-строки, секунд или миллисекунд Unix (или null).
+DateTime? parseTime(dynamic v) {
+  if (v == null) return null;
+  if (v is num) {
+    final n = v.toInt();
+    return DateTime.fromMillisecondsSinceEpoch(n < 100000000000 ? n * 1000 : n);
+  }
+  final s = v.toString().trim();
+  if (s.isEmpty || s == 'null') return null;
+  final n = int.tryParse(s);
+  if (n != null) return parseTime(n);
+  return DateTime.tryParse(s)?.toLocal();
+}
+
+String _two(int n) => n.toString().padLeft(2, '0');
+
+String hhmm(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
+
+String dayLabel(DateTime d) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(d.year, d.month, d.day);
+  final diff = today.difference(day).inDays;
+  if (diff == 0) return 'Сегодня';
+  if (diff == 1) return 'Вчера';
+  return '${_two(d.day)}.${_two(d.month)}.${d.year}';
+}
+
+bool sameDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
+
+/// Ссылки на вложения сообщения: строки или объекты с url/src.
+List<String> attachmentUrls(dynamic raw) {
+  if (raw is! List) return [];
+  final out = <String>[];
+  for (final item in raw) {
+    final url = item is Map ? pick(item, ['url', 'src', 'link']) : item;
+    final s = url?.toString() ?? '';
+    if (s.startsWith('http')) out.add(s);
+  }
+  return out;
+}
+
+bool looksLikeImage(String url) {
+  final path = url.split('?').first.toLowerCase();
+  return path.endsWith('.jpg') ||
+      path.endsWith('.jpeg') ||
+      path.endsWith('.png') ||
+      path.endsWith('.gif') ||
+      path.endsWith('.webp');
+}

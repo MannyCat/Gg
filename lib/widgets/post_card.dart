@@ -4,6 +4,7 @@ import '../api.dart';
 import '../screens/comments_sheet.dart';
 import '../screens/profile_screen.dart';
 import '../util.dart';
+import 'image_viewer.dart';
 
 class PostCard extends StatefulWidget {
   const PostCard({
@@ -149,7 +150,10 @@ class _PostCardState extends State<PostCard> {
             padding: const EdgeInsets.fromLTRB(15, 14, 6, 12),
             child: Row(
               children: [
-                GestureDetector(onTap: _openAuthor, child: avatar(title)),
+                GestureDetector(
+                  onTap: _openAuthor,
+                  child: avatar(title, url: avatarUrl(author)),
+                ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: GestureDetector(
@@ -194,26 +198,29 @@ class _PostCardState extends State<PostCard> {
             ),
           ),
           if (image != null && image != 'null')
-            Image.network(
-              image,
-              width: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => Container(
-                height: 220,
-                color: const Color(0xFF202020),
-                child: const Center(
-                  child: Icon(Icons.broken_image_outlined, color: muted),
+            GestureDetector(
+              onTap: () => ImageViewer.open(context, image),
+              child: Image.network(
+                image,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  height: 220,
+                  color: const Color(0xFF202020),
+                  child: const Center(
+                    child: Icon(Icons.broken_image_outlined, color: muted),
+                  ),
                 ),
-              ),
-              loadingBuilder: (c, child, progress) => progress == null
-                  ? child
-                  : Container(
-                      height: 260,
-                      color: const Color(0xFF202020),
-                      child: const Center(
-                        child: CircularProgressIndicator(strokeWidth: 1.5),
+                loadingBuilder: (c, child, progress) => progress == null
+                    ? child
+                    : Container(
+                        height: 260,
+                        color: const Color(0xFF202020),
+                        child: const Center(
+                          child: CircularProgressIndicator(strokeWidth: 1.5),
+                        ),
                       ),
-                    ),
+              ),
             ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),

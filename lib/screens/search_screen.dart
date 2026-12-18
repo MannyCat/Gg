@@ -80,7 +80,8 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
           if (u != null)
             ListTile(
-              leading: avatar(text(u, ['name'], text(u, ['nickname']))),
+              leading: avatar(text(u, ['name'], text(u, ['nickname'])),
+                  url: avatarUrl(u)),
               title: Text(text(u, ['name'], text(u, ['nickname']))),
               subtitle: Text('@${text(u, ['nickname'])}',
                   style: const TextStyle(color: muted)),
