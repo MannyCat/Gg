@@ -53,8 +53,13 @@ class Gate extends StatefulWidget {
 }
 
 class _GateState extends State<Gate> {
+  /// Минимальное время показа NEO-прелоадера, чтобы глитч успел
+  /// прочитаться, а не мелькнуть одним кадром.
+  static const _minSplash = Duration(seconds: 3);
+
   bool checking = true;
   bool signed = false;
+  final DateTime _startedAt = DateTime.now();
 
   @override
   void initState() {
@@ -81,33 +86,46 @@ class _GateState extends State<Gate> {
       // Нет сети или таймаут: сессию сохраняем, ошибки покажет лента.
       signed = true;
     }
+    // Досматриваем прелоадер до конца, даже если сервер ответил мгновенно.
+    final left = _minSplash - DateTime.now().difference(_startedAt);
+    if (left > Duration.zero) {
+      await Future<void>.delayed(left);
+    }
     if (mounted) setState(() => checking = false);
   }
 
   @override
   Widget build(BuildContext context) {
-    if (checking) {
-      return const Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              NeoLoader(height: 150),
-              SizedBox(height: 6),
-              Text(
-                'GRUSTNOGRAM NEO',
-                style: TextStyle(
-                  fontSize: 10,
-                  letterSpacing: 4,
-                  color: muted,
-                  fontWeight: FontWeight.w700,
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 500),
+      switchInCurve: Curves.easeOut,
+      switchOutCurve: Curves.easeIn,
+      child: checking
+          ? const Scaffold(
+              key: ValueKey('neo-splash'),
+              body: Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    NeoLoader(height: 150),
+                    SizedBox(height: 6),
+                    Text(
+                      'GRUSTNOGRAM NEO',
+                      style: TextStyle(
+                        fontSize: 10,
+                        letterSpacing: 4,
+                        color: muted,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
-      );
-    }
-    return signed ? const HomeScreen() : const LoginScreen();
+            )
+          : KeyedSubtree(
+              key: const ValueKey('neo-content'),
+              child: signed ? const HomeScreen() : const LoginScreen(),
+            ),
+    );
   }
 }
