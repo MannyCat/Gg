@@ -120,10 +120,22 @@ Flutter 3.50.3 / Dart 3.14.3, сценарий как в CI:
   4C:E1:D8:70:EE:B8:22:FC:23:F6:B2:13:E4:FC:02:C7:ED:E0:53.
 На телефоне и на живом аккаунте версия 0.8.0 не запускалась:
 установка и реальные запросы к серверу пока не проверены.
+- GitHub Actions (MannyCat/Gg): push в main - run 50536441501 успешен
+  (все шаги зелёные); публикация релиза - run 50536937125 успешен.
+  Опубликован релиз v0.8.0 с ассетом grustnogram-neo-0.8.0.apk
+  (54 233 841 байт, SHA-256
+  174f212849bd25e604203bcf4bbf1116cd8909bacde29cdb611bf72a78bcb189).
+  Анонимный GET /repos/MannyCat/Gg/releases/latest возвращает этот
+  релиз; в libapp.so всех ABI зашит репозиторий MannyCat/Gg.
 
 APK:
+Репозиторий: https://github.com/MannyCat/Gg
+Релиз: https://github.com/MannyCat/Gg/releases/tag/v0.8.0
 Сборка - GitHub Actions (workflow Build Grustnogram Neo APK),
 Flutter закреплён на 3.50.3, артефакт grustnogram-neo-0.8.0-apk,
 релиз на GitHub - v0.8.0. Готовые файлы сохраняются в папке releases
 проекта (не в git): releases/grustnogram-neo-0.8.0.apk,
-grustnogram_neo_0.8.0_source.zip, SHA256SUMS.txt.
+grustnogram_neo_0.8.0_source.zip, SHA256SUMS.txt (там же остались
+файлы 0.7.0). Для публикации следующей версии: поднять version в
+pubspec.yaml и neoVersion/neoBuild в lib/app_info.dart, отправить в
+main и запустить workflow с publish_release=true (или пуш тега vX.Y.Z).

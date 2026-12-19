@@ -2,6 +2,8 @@
 
 Неофициальный независимый Android-клиент Grustnogram на Flutter. Это отдельный нативный интерфейс, не WebView.
 
+Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний релиз: [Grustnogram Neo 0.8.0](https://github.com/MannyCat/Gg/releases/tag/v0.8.0).
+
 ## Что нового в 0.8.0
 
 - **Новая иконка приложения** — белая буква N с RGB-расслоением и глитч-срезами на тёмном фоне; поддерживается адаптивная иконка Android (фон + передний план).
@@ -73,8 +75,9 @@
 
 Собранные файлы лежат в папке `releases`:
 
-- `grustnogram-neo-0.8.0.apk` — release-сборка, подписана постоянным ключом проекта;
+- `grustnogram-neo-0.8.0.apk` — release-сборка из GitHub Actions (54 233 841 байт, SHA-256 `174f212849bd25e604203bcf4bbf1116cd8909bacde29cdb611bf72a78bcb189`), подписана постоянным ключом проекта; этот же файл прикреплён к [релизу v0.8.0](https://github.com/MannyCat/Gg/releases/tag/v0.8.0);
 - `grustnogram_neo_0.8.0_source.zip` — исходники проекта без папки `releases`;
+- `grustnogram-neo-0.7.0.apk` и `grustnogram_neo_0.7.0_source.zip` — предыдущая версия (подписана отладочным ключом, поэтому 0.8.0 ставится только после её удаления);
 - `SHA256SUMS.txt` — контрольные суммы.
 
 Папку `releases` не нужно загружать в GitHub: браузер не принимает файлы больше 25 МБ, а APK собирается в Actions заново; в git она исключена через `.gitignore`.
@@ -95,4 +98,6 @@
 
 ## Статус
 
-Версия 0.5.0 была собрана и запущена на телефоне (вход и загрузка сообщений чата работали). Версия 0.7.0 проверена локально на Flutter 3.50.3 (Dart 3.14.3) по сценарию CI: `flutter analyze` — без ошибок и предупреждений, `flutter build apk --release` — APK 51,4 МБ (versionCode 7). Версия 0.8.0 проверена локально там же по обновлённому сценарию CI: `flutter analyze --no-fatal-infos --no-fatal-warnings` — 0 ошибок и 0 предупреждений (только 16 info об устаревании `package:flutter/material.dart` — новая политика Flutter, в CI info не считаются ошибкой), юнит-тесты сравнения версий и разбора релиза GitHub пройдены, `flutter build apk --release` — APK собран (~51,7 МБ, versionCode 8, versionName 0.8.0, minSdk 24, targetSdk 36, подпись — ключ проекта `CN=Grustnogram Neo`, SHA-256 `56:6B:63:…:E0:53`). CI закреплён на Flutter 3.50.3. На телефоне и на живом аккаунте версия 0.8.0 не запускалась: успешная сборка не означает, что запросы к серверу проверены на реальных данных.
+Версия 0.5.0 была собрана и запущена на телефоне (вход и загрузка сообщений чата работали). Версия 0.7.0 проверена локально на Flutter 3.50.3 (Dart 3.14.3) по сценарию CI: `flutter analyze` — без ошибок и предупреждений, `flutter build apk --release` — APK 51,4 МБ (versionCode 7). Версия 0.8.0 проверена локально там же по обновлённому сценарию CI: `flutter analyze --no-fatal-infos --no-fatal-warnings` — 0 ошибок и 0 предупреждений (только 16 info об устаревании `package:flutter/material.dart` — новая политика Flutter, в CI info не считаются ошибкой), Юнит-тесты сравнения версий и разбора релиза GitHub пройдены, `flutter build apk --release` — APK собран. CI закреплён на Flutter 3.50.3. На телефоне и на живом аккаунте версия 0.8.0 не запускалась: успешная сборка не означает, что запросы к серверу проверены на реальных данных.
+
+Сборка в GitHub Actions прошла успешно: push в `main` — [run 50536441501](https://github.com/MannyCat/Gg/actions/runs/50536441501) (все шаги зелёные), публикация релиза — [run 50536937125](https://github.com/MannyCat/Gg/actions/runs/50536937125). Опубликован [GitHub Release v0.8.0](https://github.com/MannyCat/Gg/releases/tag/v0.8.0) с ассетом `grustnogram-neo-0.8.0.apk` (54 233 841 байт, versionCode 8, versionName 0.8.0, minSdk 24, targetSdk 36, подпись `CN=Grustnogram Neo`, SHA-256 `56:6B:63:…:E0:53`; внутри `libapp.so` всех ABI зашит репозиторий `MannyCat/Gg`). Анонимный запрос к `https://api.github.com/repos/MannyCat/Gg/releases/latest` без токена возвращает этот релиз — значит, проверка обновлений в приложении увидит его без авторизации.
