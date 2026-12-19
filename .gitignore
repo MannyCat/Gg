@@ -1,0 +1,15 @@
+# Локальные артефакты сборки
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+*.iml
+.idea/
+android/
+local.properties
+
+# Готовые релизы хранятся в releases/ и в GitHub Releases, а не в git
+releases/
+*.apk
+*.aab

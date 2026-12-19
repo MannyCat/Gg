@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 const ink = Color(0xFF090909);
 const panel = Color(0xFF151515);
+const soft = Color(0xFF1E1E1E);
 const muted = Color(0xFF929292);
 
 InputDecoration dec(String hint) => InputDecoration(
@@ -22,11 +23,13 @@ String cleanError(Object e) {
       .replaceFirst(RegExp(r'^(Exception|FormatException): '), '')
       .trim();
   if (message.isEmpty || message.toLowerCase() == 'null') {
-    return 'Что-то пошло не так. Повторите попытку.';
+    return 'Что-то пошло не так. Попробуйте ещё раз.';
   }
   if (message.contains('SocketException') ||
       message.contains('ClientException') ||
-      message.contains('TimeoutException')) {
+      message.contains('TimeoutException') ||
+      message.contains('Failed host lookup') ||
+      message.contains('Connection')) {
     return 'Нет связи с сервером. Проверьте интернет.';
   }
   return message;
@@ -37,13 +40,13 @@ void snack(BuildContext context, String text) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 }
 
-/// Первое непустое значение из списка ключей (или null).
+/// Первое непустое значение из словаря (не null и не строка "null").
 dynamic pick(Map m, List<String> keys) {
   for (final k in keys) {
     final v = m[k];
-    if (v != null && v.toString().isNotEmpty && v.toString() != 'null') {
-      return v;
-    }
+    if (v == null) continue;
+    final s = v.toString();
+    if (s.isNotEmpty && s != 'null') return v;
   }
   return null;
 }
@@ -51,34 +54,37 @@ dynamic pick(Map m, List<String> keys) {
 String text(Map m, List<String> keys, [String fallback = '']) =>
     pick(m, keys)?.toString() ?? fallback;
 
-bool truthy(dynamic v) => v == true || v == 1 || v == '1' || v == 'true';
+bool truthy(dynamic v) =>
+    v == true || v == 1 || v == '1' || v == 'true' || v == 'True';
 
 Map<String, dynamic> asMap(dynamic v) =>
     v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
 
-String initial(String s) =>
-    s.isEmpty ? '•' : String.fromCharCode(s.runes.first).toUpperCase();
-
-String? postImage(Map p) {
-  final m = p['media'];
-  if (m is List && m.isNotEmpty) {
-    final v = m.first;
-    if (v is Map) {
-      final url = pick(v, ['url', 'src']);
-      return url?.toString();
-    }
-    return v.toString();
-  }
-  return pick(p, ['image', 'photo', 'image_url'])?.toString();
+String initial(String s) {
+  final t = s.trim();
+  if (t.isEmpty) return '?';
+  return String.fromCharCode(t.runes.first).toUpperCase();
 }
 
-String postId(Map p) => text(p, ['id', 'post_id']);
+// ---------- аватары ----------
 
-/// Ссылка на аватарку, если сервер её отдал (имя поля не подтверждено).
-String? avatarUrl(Map m) =>
-    pick(m, ['avatar', 'avatar_url', 'photo', 'image'])?.toString();
+/// Ссылка на аватар: сначала уменьшенные версии, потом обычные поля.
+String? avatarUrl(Map m) {
+  final direct = pick(m, [
+    'avatar_250',
+    'avatar_100',
+    'avatar',
+    'avatar_url',
+    'user_avatar',
+    'photo',
+    'image',
+  ]);
+  if (direct is String && direct.startsWith('http')) return direct;
+  final nested = m['user'];
+  if (nested is Map) return avatarUrl(asMap(nested));
+  return null;
+}
 
-/// Аватарка: буква имени, поверх неё картинка, если есть корректная ссылка.
 Widget avatar(String label,
     {double radius = 17, double? fontSize, String? url}) {
   final u = (url != null && url.startsWith('http')) ? url : null;
@@ -87,27 +93,47 @@ Widget avatar(String label,
     backgroundColor: Colors.white12,
     foregroundImage: u == null ? null : NetworkImage(u),
     onForegroundImageError: u == null ? null : (_, __) {},
-    child: Text(initial(label), style: TextStyle(fontSize: fontSize)),
+    child: Text(
+      initial(label),
+      style: TextStyle(fontSize: fontSize ?? radius * 0.8),
+    ),
   );
 }
 
-/// Время из ISO-строки, секунд или миллисекунд Unix (или null).
+// ---------- время ----------
+
+/// Разбирает Unix (секунды/миллисекунды), ISO-строку или числовую строку.
 DateTime? parseTime(dynamic v) {
   if (v == null) return null;
   if (v is num) {
     final n = v.toInt();
-    return DateTime.fromMillisecondsSinceEpoch(n < 100000000000 ? n * 1000 : n);
+    if (n <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch(
+      n < 100000000000 ? n * 1000 : n,
+    );
   }
-  final s = v.toString().trim();
-  if (s.isEmpty || s == 'null') return null;
+  if (v is DateTime) return v.toLocal();
+  var s = v.toString().trim();
+  if (s.isEmpty || s == 'null' || s == '0') return null;
   final n = int.tryParse(s);
   if (n != null) return parseTime(n);
-  return DateTime.tryParse(s)?.toLocal();
+  s = s.replaceFirst(' ', 'T');
+  final parsed = DateTime.tryParse(s);
+  if (parsed != null) return parsed.toLocal();
+  // "2024-01-02 12:30:00" без T уже обработано выше; пробуем UTC-формат.
+  if (!s.endsWith('Z') && !s.contains('+')) {
+    final utc = DateTime.tryParse('${s}Z');
+    if (utc != null) return utc.toLocal();
+  }
+  return null;
 }
 
 String _two(int n) => n.toString().padLeft(2, '0');
 
 String hhmm(DateTime d) => '${_two(d.hour)}:${_two(d.minute)}';
+
+String fullDate(DateTime d) =>
+    '${_two(d.day)}.${_two(d.month)}.${d.year} ${hhmm(d)}';
 
 String dayLabel(DateTime d) {
   final now = DateTime.now();
@@ -122,14 +148,81 @@ String dayLabel(DateTime d) {
 bool sameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
 
-/// Ссылки на вложения сообщения: строки или объекты с url/src.
-List<String> attachmentUrls(dynamic raw) {
-  if (raw is! List) return [];
+String timeAgo(dynamic raw) {
+  final d = parseTime(raw);
+  if (d == null) return '';
+  final now = DateTime.now();
+  final diff = now.difference(d);
+  if (diff.isNegative || diff.inMinutes < 1) return 'только что';
+  if (diff.inMinutes < 60) return '${diff.inMinutes} мин';
+  if (diff.inHours < 24) return '${diff.inHours} ч';
+  if (diff.inDays < 7) return '${diff.inDays} дн';
+  return '${_two(d.day)}.${_two(d.month)}.${_two(d.year % 100)}';
+}
+
+// ---------- медиа и вложения ----------
+
+String? mediaUrlOf(dynamic v) {
+  if (v == null) return null;
+  if (v is String) {
+    final s = v.trim();
+    return s.startsWith('http') ? s : null;
+  }
+  if (v is Map) {
+    final u = pick(v, ['url', 'src', 'image', 'photo', 'link', 'file']);
+    return mediaUrlOf(u);
+  }
+  return null;
+}
+
+String? postImage(Map p) {
+  final list = postMedia(p);
+  return list.isEmpty ? null : list.first;
+}
+
+List<String> postMedia(Map p) {
   final out = <String>[];
-  for (final item in raw) {
-    final url = item is Map ? pick(item, ['url', 'src', 'link']) : item;
-    final s = url?.toString() ?? '';
-    if (s.startsWith('http')) out.add(s);
+  void collect(dynamic raw) {
+    if (raw is! List) return;
+    for (final item in raw) {
+      final u = mediaUrlOf(item);
+      if (u != null && !out.contains(u)) out.add(u);
+    }
+  }
+
+  collect(p['media']);
+  if (out.isEmpty) collect(p['media_250']);
+  if (out.isEmpty) collect(p['images']);
+  if (out.isEmpty) {
+    for (final k in ['image', 'photo', 'image_url']) {
+      final u = mediaUrlOf(p[k]);
+      if (u != null && !out.contains(u)) out.add(u);
+    }
+  }
+  return out;
+}
+
+String? postThumb(Map p) {
+  final thumbs = p['media_250'];
+  if (thumbs is List && thumbs.isNotEmpty) {
+    final u = mediaUrlOf(thumbs.first);
+    if (u != null) return u;
+  }
+  return postImage(p);
+}
+
+List<Map<String, dynamic>> attachmentMaps(dynamic raw) {
+  if (raw is! List) return [];
+  return raw.whereType<Map>().map(asMap).toList();
+}
+
+List<String> attachmentUrls(dynamic raw) {
+  final out = <String>[];
+  for (final item in attachmentMaps(raw)) {
+    final type = text(item, ['type']).toLowerCase();
+    if (type == 'reaction') continue;
+    final u = mediaUrlOf(item) ?? mediaUrlOf(item['data']);
+    if (u != null) out.add(u);
   }
   return out;
 }
@@ -141,4 +234,163 @@ bool looksLikeImage(String url) {
       path.endsWith('.png') ||
       path.endsWith('.gif') ||
       path.endsWith('.webp');
+}
+
+// ---------- поля публикаций ----------
+
+String postId(Map p) => text(p, ['id', 'post_id']);
+
+int _countOf(dynamic v) {
+  if (v is num) return v.toInt();
+  if (v is String) return int.tryParse(v) ?? 0;
+  if (v is Map) {
+    final c = v['count'] ?? v['total'] ?? v['count_likes'];
+    if (c is num) return c.toInt();
+    if (c is String) {
+      final n = int.tryParse(c);
+      if (n != null) return n;
+    }
+    final list = v['users'] ?? v['data'];
+    if (list is List) return list.length;
+  }
+  return 0;
+}
+
+int likesCount(Map p) {
+  final raw = p['likes'];
+  if (raw != null) return _countOf(raw);
+  return _countOf(p['likes_count']);
+}
+
+int commentsCount(Map p) {
+  final raw = p['comments'];
+  if (raw != null) return _countOf(raw);
+  return _countOf(p['comments_count']);
+}
+
+List<Map<String, dynamic>> likesUsers(Map p) {
+  final raw = p['likes'];
+  if (raw is Map && raw['users'] is List) {
+    return (raw['users'] as List).whereType<Map>().map(asMap).toList();
+  }
+  final extra = p['likes_users'];
+  if (extra is List) return extra.whereType<Map>().map(asMap).toList();
+  return [];
+}
+
+List<Map<String, dynamic>> commentData(Map p) {
+  final raw = p['comments'];
+  if (raw is Map && raw['data'] is List) {
+    return (raw['data'] as List).whereType<Map>().map(asMap).toList();
+  }
+  return [];
+}
+
+List<String> tagsOf(Map p) {
+  final raw = p['tags'];
+  if (raw is! List) return [];
+  final out = <String>[];
+  for (final t in raw) {
+    final s = t is Map ? text(t, ['tag', 'title', 'name', 'text']) : (t?.toString() ?? '');
+    final clean = s.replaceFirst(RegExp(r'^#'), '').trim();
+    if (clean.isNotEmpty && !out.contains(clean)) out.add(clean);
+  }
+  return out;
+}
+
+List<String> linksOf(Map p) {
+  final raw = p['links'];
+  if (raw is! List) return [];
+  final out = <String>[];
+  for (final item in raw) {
+    final s = item is Map
+        ? text(item, ['url', 'link', 'href'])
+        : (item?.toString() ?? '');
+    if (s.startsWith('http') && !out.contains(s)) out.add(s);
+  }
+  return out;
+}
+
+// ---------- форматирование ----------
+
+String formatCount(int n) {
+  if (n >= 1000000) {
+    final v = (n / 1000000).toStringAsFixed(1).replaceFirst('.0', '');
+    return '${v.replaceFirst('.', ',')} млн';
+  }
+  if (n >= 1000) {
+    final v = (n / 1000).toStringAsFixed(1).replaceFirst('.0', '');
+    return '${v.replaceFirst('.', ',')} тыс';
+  }
+  return '$n';
+}
+
+String plural(int n, String one, String few, String many) {
+  final mod10 = n % 10;
+  final mod100 = n % 100;
+  if (mod10 == 1 && mod100 != 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+}
+
+/// Понятная подпись типа события из /notifications.
+String eventLabel(Map<String, dynamic> item) {
+  final d = asMap(item['data']);
+  final type = text(item, ['type']).toLowerCase();
+  final nick = text(d, ['nickname'], text(item, ['nickname', 'author_nickname']));
+  final who = nick.isEmpty ? 'Кто-то' : '@$nick';
+  final body = text(d, ['text', 'message', 'comment']);
+  switch (type) {
+    case 'follow':
+    case 'follower':
+      return '$who подписался на вас';
+    case 'like':
+    case 'likes':
+      return '$who оценил вашу публикацию';
+    case 'comment':
+    case 'comments':
+      return '$who оставил комментарий${body.isEmpty ? '' : ': $body'}';
+    case 'reply':
+      return '$who ответил на комментарий${body.isEmpty ? '' : ': $body'}';
+    case 'repost':
+      return '$who поделился вашей публикацией';
+    case 'mention':
+    case 'tag':
+      return '$who упомянул вас${body.isEmpty ? '' : ': $body'}';
+    case 'secret':
+    case 'secret_comment':
+      return '$who ответил вам по секрету${body.isEmpty ? '' : ': $body'}';
+    case 'circle':
+    case 'circle_request':
+      return body.isEmpty ? '$who приглашает в кружок' : '$who: $body';
+    default:
+      if (body.isNotEmpty) return '$who: $body';
+      final fallback = text(item, ['text', 'message']);
+      return fallback.isEmpty ? 'Новое событие' : fallback;
+  }
+}
+
+IconData eventIcon(Map<String, dynamic> item) {
+  switch (text(item, ['type']).toLowerCase()) {
+    case 'follow':
+    case 'follower':
+      return Icons.person_add_alt_1;
+    case 'like':
+    case 'likes':
+      return Icons.favorite_border;
+    case 'comment':
+    case 'comments':
+    case 'reply':
+      return Icons.mode_comment_outlined;
+    case 'repost':
+      return Icons.repeat_rounded;
+    case 'mention':
+    case 'tag':
+      return Icons.alternate_email_rounded;
+    case 'circle':
+    case 'circle_request':
+      return Icons.forum_outlined;
+    default:
+      return Icons.notifications_none;
+  }
 }

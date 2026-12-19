@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../screens/comments_sheet.dart';
 import '../screens/profile_screen.dart';
 import '../util.dart';
 import 'image_viewer.dart';
+import 'neo_loader.dart';
 
 class PostCard extends StatefulWidget {
   const PostCard({
@@ -12,87 +14,249 @@ class PostCard extends StatefulWidget {
     required this.post,
     required this.myId,
     required this.onDeleted,
+    this.detail = false,
+    this.onChanged,
   });
 
   final Map<String, dynamic> post;
   final String? myId;
   final VoidCallback onDeleted;
 
+  /// В подробном экране карточка не открывает сама себя и вызывает view.
+  final bool detail;
+
+  /// Вызывается после изменения закладки/лайка/репоста/редактирования.
+  final VoidCallback? onChanged;
+
   @override
   State<PostCard> createState() => _PostCardState();
 }
 
 class _PostCardState extends State<PostCard> {
+  late Map<String, dynamic> post;
   late bool liked;
+  late bool favorite;
   late int likes;
-  bool busy = false;
+  late int comments;
+  bool busyLike = false;
+  bool busyFavorite = false;
+  bool busyOther = false;
 
-  Map<String, dynamic> get p => widget.post;
-  String get id => postId(p);
-  Map<String, dynamic> get author => asMap(p['user']);
-  String get nickname =>
-      text(p, ['nickname', 'user_nickname'], text(author, ['nickname'], 'пользователь'));
-  String get title => text(p, ['name'], text(author, ['name'], nickname));
+  String get id => postId(post);
+  bool get isRepost => truthy(post['repost']);
+  Map<String, dynamic> get author => asMap(post['user']);
+  Map<String, dynamic> get repostAuthor => asMap(post['repost_user']);
+
+  String get nickname => text(
+        post,
+        ['nickname'],
+        text(author, ['nickname']),
+      );
+
+  String get title => text(
+        author,
+        ['name'],
+        text(post, ['name'], nickname.isEmpty ? 'Пользователь' : nickname),
+      );
+
+  String get caption => text(post, ['text', 'caption']);
+
+  Object? get authorId =>
+      pick(author, ['id', 'user_id']) ?? pick(post, ['user_id', 'id_user']);
 
   bool get own {
-    final ownerId = pick(p, ['user_id']) ?? pick(author, ['id', 'user_id']);
     final myId = widget.myId;
-    return ownerId != null && myId != null && ownerId.toString() == myId;
+    if (myId == null) return false;
+    if (authorId != null && authorId.toString() == myId) return true;
+    final repostId = pick(repostAuthor, ['id', 'user_id']);
+    return isRepost && repostId != null && repostId.toString() == myId;
   }
+
+  bool get canDelete => truthy(post['canDelete']) || own;
 
   @override
   void initState() {
     super.initState();
-    liked = truthy(pick(p, ['liked', 'is_liked', 'my_like']));
-    likes = int.tryParse(
-          text(p, ['likes_count', 'hearts_count', 'broken_hearts', 'likes']),
-        ) ??
-        0;
+    _adopt(widget.post);
   }
 
+  @override
+  void didUpdateWidget(covariant PostCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (postId(oldWidget.post) != postId(widget.post) ||
+        oldWidget.post != widget.post) {
+      if (postId(oldWidget.post) != postId(widget.post)) {
+        _adopt(widget.post);
+      } else {
+        final newLiked = truthy(pick(widget.post, ['liked', 'is_liked']));
+        final newFavorite = truthy(
+            pick(widget.post, ['favorite', 'is_favorite', 'bookmarked']));
+        post = Map<String, dynamic>.from(widget.post);
+        liked = newLiked;
+        favorite = newFavorite;
+        likes = likesCount(post);
+        comments = commentsCount(post);
+      }
+    }
+  }
+
+  void _adopt(Map<String, dynamic> source) {
+    post = Map<String, dynamic>.from(source);
+    liked = truthy(pick(post, ['liked', 'is_liked', 'my_like']));
+    favorite = truthy(
+        pick(post, ['favorite', 'is_favorite', 'bookmarked', 'is_booked']));
+    likes = likesCount(post);
+    comments = commentsCount(post);
+  }
+
+  // ---------- действия ----------
+
   Future<void> _toggleLike() async {
-    if (id.isEmpty || busy) return;
-    setState(() => busy = true);
+    if (id.isEmpty || busyLike) return;
+    final wasLiked = liked;
+    final wasCount = likes;
+    setState(() {
+      busyLike = true;
+      liked = !wasLiked;
+      likes = wasLiked ? (likes > 0 ? likes - 1 : 0) : likes + 1;
+    });
     try {
-      if (liked) {
+      if (wasLiked) {
         await Api.unlikePost(id);
-        if (mounted) {
-          setState(() {
-            liked = false;
-            likes = likes > 0 ? likes - 1 : 0;
-          });
-        }
       } else {
         await Api.likePost(id);
-        if (mounted) {
-          setState(() {
-            liked = true;
-            likes += 1;
-          });
-        }
+      }
+      widget.onChanged?.call();
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          liked = wasLiked;
+          likes = wasCount;
+        });
+        snack(context, cleanError(e));
+      }
+    } finally {
+      if (mounted) setState(() => busyLike = false);
+    }
+  }
+
+  Future<void> _toggleFavorite() async {
+    if (id.isEmpty || busyFavorite) return;
+    final was = favorite;
+    setState(() {
+      busyFavorite = true;
+      favorite = !was;
+    });
+    try {
+      if (was) {
+        await Api.unfavoritePost(id);
+      } else {
+        await Api.favoritePost(id);
+      }
+      widget.onChanged?.call();
+    } catch (e) {
+      if (mounted) {
+        setState(() => favorite = was);
+        snack(context, cleanError(e));
+      }
+    } finally {
+      if (mounted) setState(() => busyFavorite = false);
+    }
+  }
+
+  Future<void> _repost() async {
+    if (id.isEmpty || busyOther) return;
+    final controller = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Поделиться записью'),
+        content: TextField(
+          controller: controller,
+          maxLength: 255,
+          maxLines: 3,
+          decoration: dec('Комментарий к репосту (необязательно)'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Поделиться'),
+          ),
+        ],
+      ),
+    );
+    final comment = controller.text.trim();
+    controller.dispose();
+    if (ok != true || !mounted) return;
+    setState(() => busyOther = true);
+    try {
+      await Api.repostPost(id, comment: comment);
+      if (mounted) {
+        snack(context, 'Репост опубликован.');
+        widget.onChanged?.call();
       }
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => busyOther = false);
     }
   }
 
-  Future<void> _simple(Future<void> Function() action, String done) async {
+  Future<void> _edit() async {
+    if (id.isEmpty || busyOther) return;
+    final controller = TextEditingController(text: caption);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Редактировать публикацию'),
+        content: TextField(
+          controller: controller,
+          maxLength: 500,
+          maxLines: 5,
+          decoration: dec('Текст публикации'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || value.isEmpty || !mounted) return;
+    setState(() => busyOther = true);
     try {
-      await action();
-      if (mounted) snack(context, done);
+      await Api.editPost(id, value);
+      if (mounted) {
+        setState(() => post['text'] = value);
+        snack(context, 'Публикация обновлена.');
+        widget.onChanged?.call();
+      }
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => busyOther = false);
     }
   }
 
   Future<void> _delete() async {
+    if (id.isEmpty || busyOther) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: panel,
-        title: const Text('Удалить публикацию?'),
+        title: Text(isRepost ? 'Удалить репост?' : 'Удалить публикацию?'),
         content: const Text('Это действие нельзя отменить.'),
         actions: [
           TextButton(
@@ -106,35 +270,90 @@ class _PostCardState extends State<PostCard> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
+    setState(() => busyOther = true);
     try {
-      await Api.deletePost(id);
+      // Для репоста сайт удаляет запись по repost_id.
+      final target = isRepost && text(post, ['repost_id']).isNotEmpty
+          ? text(post, ['repost_id'])
+          : id;
+      await Api.deletePost(target);
       if (!mounted) return;
-      snack(context, 'Публикация удалена.');
+      snack(context, isRepost ? 'Репост удалён.' : 'Публикация удалена.');
       widget.onDeleted();
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => busyOther = false);
+    }
+  }
+
+  Future<void> _complain() async {
+    if (id.isEmpty) return;
+    final type = await showComplaintSheet(context);
+    if (type == null || !mounted) return;
+    try {
+      final target = isRepost && text(post, ['repost_id']).isNotEmpty
+          ? text(post, ['repost_id'])
+          : id;
+      await Api.complaintPost(target, type: type);
+      if (mounted) snack(context, 'Жалоба отправлена.');
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
     }
   }
 
+  Future<void> _copyLink() async {
+    final url = text(post, ['url']);
+    final link = url.isEmpty ? Api.site : '${Api.site}/p/$url';
+    await Clipboard.setData(ClipboardData(text: link));
+    if (mounted) snack(context, 'Ссылка скопирована.');
+  }
+
+  void _openComments() {
+    if (id.isEmpty) return;
+    showCommentsSheet(
+      context,
+      targetId: id,
+      secret: false,
+      myId: widget.myId,
+      onChanged: widget.onChanged,
+    );
+  }
+
+  void _openDetail() {
+    if (widget.detail) return;
+    final url = text(post, ['url']);
+    if (url.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PostDetailScreen(
+          url: url,
+          initial: post,
+          myId: widget.myId,
+        ),
+      ),
+    );
+  }
+
   void _openAuthor() {
-    if (nickname.isEmpty || nickname == 'пользователь') return;
+    if (nickname.isEmpty) return;
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => PublicProfile(nickname: nickname)),
     );
   }
 
-  void _openComments() {
-    if (id.isEmpty) return;
-    showCommentsSheet(context, id, widget.myId);
-  }
+  // ---------- построение ----------
 
   @override
   Widget build(BuildContext context) {
-    final image = postImage(p);
-    final caption = text(p, ['text']);
-    final date = text(p, ['created_at']).replaceFirst('T', ' ').split('.').first;
+    final images = postMedia(post);
+    final thumb = postThumb(post);
+    final date = timeAgo(post['created_at']);
+    final repostComment = text(post, ['repost_comment']);
+    final repostNick = text(repostAuthor, ['nickname']);
 
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
@@ -146,8 +365,28 @@ class _PostCardState extends State<PostCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (isRepost)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Row(
+                children: [
+                  const Icon(Icons.repeat_rounded, size: 16, color: muted),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      repostNick.isEmpty
+                          ? 'Репост'
+                          : '@$repostNick поделился записью',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: muted, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(15, 14, 6, 12),
+            padding: const EdgeInsets.fromLTRB(15, 14, 4, 12),
             child: Row(
               children: [
                 GestureDetector(
@@ -162,10 +401,19 @@ class _PostCardState extends State<PostCard> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(title,
-                            style: const TextStyle(fontWeight: FontWeight.w700)),
-                        Text('@$nickname',
-                            style: const TextStyle(fontSize: 11, color: muted)),
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        if (nickname.isNotEmpty)
+                          Text(
+                            '@$nickname',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, color: muted),
+                          ),
                       ],
                     ),
                   ),
@@ -173,35 +421,88 @@ class _PostCardState extends State<PostCard> {
                 PopupMenuButton<String>(
                   icon: const Icon(Icons.more_horiz, color: muted),
                   onSelected: (v) {
-                    if (id.isEmpty) return;
                     switch (v) {
+                      case 'open':
+                        _openDetail();
                       case 'comments':
                         _openComments();
+                      case 'copy':
+                        _copyLink();
                       case 'favorite':
-                        _simple(() => Api.favoritePost(id), 'Добавлено в избранное.');
+                        _toggleFavorite();
                       case 'repost':
-                        _simple(() => Api.repostPost(id), 'Репост отправлен.');
+                        _repost();
+                      case 'edit':
+                        _edit();
                       case 'delete':
                         _delete();
+                      case 'complain':
+                        _complain();
                     }
                   },
                   itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'comments', child: Text('Комментарии')),
-                    const PopupMenuItem(value: 'favorite', child: Text('В избранное')),
-                    const PopupMenuItem(value: 'repost', child: Text('Репост')),
-                    if (own)
+                    if (!widget.detail)
                       const PopupMenuItem(
-                          value: 'delete', child: Text('Удалить публикацию')),
+                        value: 'open',
+                        child: Text('Открыть публикацию'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'comments',
+                      child: Text('Комментарии'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'copy',
+                      child: Text('Скопировать ссылку'),
+                    ),
+                    PopupMenuItem(
+                      value: 'favorite',
+                      child: Text(favorite
+                          ? 'Убрать из закладок'
+                          : 'Добавить в закладки'),
+                    ),
+                    const PopupMenuItem(
+                      value: 'repost',
+                      child: Text('Поделиться (репост)'),
+                    ),
+                    if (own && !isRepost)
+                      const PopupMenuItem(
+                        value: 'edit',
+                        child: Text('Редактировать'),
+                      ),
+                    if (canDelete)
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Удалить'),
+                      ),
+                    if (!own)
+                      const PopupMenuItem(
+                        value: 'complain',
+                        child: Text('Пожаловаться'),
+                      ),
                   ],
                 ),
               ],
             ),
           ),
-          if (image != null && image != 'null')
+          if (repostComment.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: Text(
+                repostComment,
+                style: const TextStyle(fontSize: 14, height: 1.5),
+              ),
+            ),
+          if (thumb != null && thumb.isNotEmpty)
             GestureDetector(
-              onTap: () => ImageViewer.open(context, image),
+              onTap: () {
+                if (widget.detail) {
+                  ImageViewer.open(context, images.isEmpty ? thumb : images.first);
+                } else {
+                  _openDetail();
+                }
+              },
               child: Image.network(
-                image,
+                thumb,
                 width: double.infinity,
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => Container(
@@ -222,47 +523,299 @@ class _PostCardState extends State<PostCard> {
                       ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (caption.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Text(caption,
-                        style: const TextStyle(fontSize: 14, height: 1.55)),
-                  ),
-                Row(
-                  children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: busy ? null : _toggleLike,
-                      icon: Icon(
-                        liked ? Icons.heart_broken : Icons.heart_broken_outlined,
-                        color: liked ? Colors.white : muted,
+          InkWell(
+            onTap: widget.detail ? null : _openDetail,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (caption.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        caption,
+                        maxLines: widget.detail ? null : 6,
+                        overflow: widget.detail ? null : TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14, height: 1.55),
                       ),
                     ),
-                    Text('$likes',
-                        style: const TextStyle(color: muted, fontSize: 12)),
-                    const SizedBox(width: 14),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: _openComments,
-                      icon: const Icon(Icons.mode_comment_outlined, color: muted),
+                  if (tagsOf(post).isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: tagsOf(post)
+                            .take(10)
+                            .map((tag) => Text(
+                                  '#$tag',
+                                  style: const TextStyle(
+                                    color: Colors.lightBlueAccent,
+                                    fontSize: 12,
+                                  ),
+                                ))
+                            .toList(),
+                      ),
                     ),
-                    Text(text(p, ['comments_count']),
-                        style: const TextStyle(color: muted, fontSize: 12)),
-                    const Spacer(),
-                    Text(date,
-                        style: const TextStyle(color: Colors.white30, fontSize: 10)),
-                  ],
-                ),
-              ],
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      _action(
+                        icon: liked
+                            ? Icons.favorite_rounded
+                            : Icons.favorite_border_rounded,
+                        color: liked ? Colors.redAccent : muted,
+                        label: likes > 0 ? formatCount(likes) : '',
+                        onTap: busyLike ? null : _toggleLike,
+                      ),
+                      const SizedBox(width: 8),
+                      _action(
+                        icon: Icons.mode_comment_outlined,
+                        color: muted,
+                        label: comments > 0 ? formatCount(comments) : '',
+                        onTap: _openComments,
+                      ),
+                      const SizedBox(width: 8),
+                      _action(
+                        icon: Icons.repeat_rounded,
+                        color: muted,
+                        label: '',
+                        onTap: busyOther ? null : _repost,
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: busyFavorite ? null : _toggleFavorite,
+                        icon: Icon(
+                          favorite
+                              ? Icons.bookmark_rounded
+                              : Icons.bookmark_border_rounded,
+                          color: favorite ? Colors.white : muted,
+                          size: 20,
+                        ),
+                      ),
+                      if (date.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2),
+                          child: Text(
+                            date,
+                            style: const TextStyle(
+                              color: Colors.white30,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _action({
+    required IconData icon,
+    required Color color,
+    required String label,
+    VoidCallback? onTap,
+  }) =>
+      InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: color, size: 20),
+              if (label.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Text(
+                    label,
+                    style: const TextStyle(color: muted, fontSize: 12),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+}
+
+/// Общий диалог выбора причины жалобы. Возвращает тип или null.
+Future<int?> showComplaintSheet(BuildContext context) {
+  const options = <MapEntry<int, String>>[
+    MapEntry(1, 'Спам или реклама'),
+    MapEntry(2, 'Оскорбление или травля'),
+    MapEntry(3, 'Запрещённый контент'),
+    MapEntry(4, 'Заблокировать автора'),
+  ];
+  return showModalBottomSheet<int>(
+    context: context,
+    backgroundColor: panel,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text(
+              'Пожаловаться',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+          ),
+          ...options.map(
+            (o) => ListTile(
+              title: Text(o.value),
+              onTap: () => Navigator.pop(ctx, o.key),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+/// Подробный экран публикации: GET /p/{url}, просмотр и комментарии.
+class PostDetailScreen extends StatefulWidget {
+  const PostDetailScreen({
+    super.key,
+    required this.url,
+    this.initial,
+    this.myId,
+  });
+
+  final String url;
+  final Map<String, dynamic>? initial;
+  final String? myId;
+
+  @override
+  State<PostDetailScreen> createState() => _PostDetailScreenState();
+}
+
+class _PostDetailScreenState extends State<PostDetailScreen> {
+  Map<String, dynamic>? post;
+  String? myId;
+  String? error;
+  bool loading = true;
+  bool viewed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    post = widget.initial;
+    myId = widget.myId;
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    if (myId == null) {
+      try {
+        final me = await Api.me();
+        myId = pick(me, ['id', 'user_id'])?.toString();
+      } catch (_) {
+        // Просмотр и действия работают и без id (ориентируемся на canDelete).
+      }
+    }
+    try {
+      final fresh = await Api.postByUrl(widget.url);
+      if (!mounted) return;
+      setState(() => post = fresh);
+      _markViewed();
+    } catch (e) {
+      if (mounted && post == null) setState(() => error = cleanError(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _markViewed() async {
+    if (viewed) return;
+    final current = post;
+    if (current == null) return;
+    final id = postId(current);
+    if (id.isEmpty) return;
+    viewed = true;
+    try {
+      await Api.viewPost(id);
+    } catch (_) {
+      // Просмотр не критичен для интерфейса.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = post;
+    Widget body;
+    if (p == null && loading) {
+      body = const Center(child: NeoLoader(height: 108));
+    } else if (p == null) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                error ?? 'Публикация не загрузилась.',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: muted),
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: _load,
+                child: const Text('Повторить'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      body = RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
+          children: [
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(
+                  error!,
+                  style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                ),
+              ),
+            PostCard(
+              post: p,
+              myId: myId,
+              detail: true,
+              onDeleted: () {
+                if (mounted) Navigator.pop(context, true);
+              },
+              onChanged: () {},
+            ),
+          ],
+        ),
+      );
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Публикация'),
+        actions: [
+          IconButton(
+            onPressed: loading ? null : _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: body,
     );
   }
 }

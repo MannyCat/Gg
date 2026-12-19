@@ -4,9 +4,8 @@ import '../api.dart';
 import '../util.dart';
 import 'profile_screen.dart';
 
-/// Поиск по точному никнейму.
-/// Маршрут общего поиска пользователей в API неизвестен, поэтому
-/// используется подтверждённый GET /users/{nickname}.
+/// Поиск людей: GET /users?q=... (частичное совпадение), а если сервер
+/// ничего не нашёл — запасной точный запрос GET /users/{nickname}.
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
 
@@ -16,8 +15,9 @@ class SearchScreen extends StatefulWidget {
 
 class _SearchScreenState extends State<SearchScreen> {
   final controller = TextEditingController();
-  Map<String, dynamic>? found;
+  List<Map<String, dynamic>> results = [];
   bool busy = false;
+  bool searched = false;
   String? error;
 
   @override
@@ -28,25 +28,41 @@ class _SearchScreenState extends State<SearchScreen> {
 
   Future<void> _search() async {
     final q = controller.text.trim().replaceFirst(RegExp(r'^@'), '');
-    if (q.isEmpty) return;
+    if (q.isEmpty || busy) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       busy = true;
       error = null;
-      found = null;
+      searched = false;
+      results = [];
     });
+    var list = <Map<String, dynamic>>[];
+    String? err;
     try {
-      final u = await Api.user(q);
-      if (mounted) setState(() => found = u);
+      final raw = await Api.searchUsers(q);
+      list = raw.whereType<Map>().map(asMap).toList();
     } catch (e) {
-      if (mounted) setState(() => error = cleanError(e));
-    } finally {
-      if (mounted) setState(() => busy = false);
+      err = cleanError(e);
     }
+    if (list.isEmpty && mounted) {
+      try {
+        final u = await Api.user(q);
+        if (u.isNotEmpty) list = [u];
+      } catch (_) {
+        // Если и точный поиск не сработал, покажем исходную ошибку поиска.
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      results = list;
+      error = list.isEmpty ? err : null;
+      searched = true;
+      busy = false;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final u = found;
     return Scaffold(
       appBar: AppBar(title: const Text('Найти человека')),
       body: Column(
@@ -61,7 +77,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     autocorrect: false,
                     textInputAction: TextInputAction.search,
                     onSubmitted: (_) => _search(),
-                    decoration: dec('Никнейм'),
+                    decoration: dec('Имя или никнейм'),
                   ),
                 ),
                 IconButton(
@@ -75,34 +91,65 @@ class _SearchScreenState extends State<SearchScreen> {
           if (error != null)
             Padding(
               padding: const EdgeInsets.all(16),
-              child: Text(error!,
-                  style: const TextStyle(color: Colors.orangeAccent)),
-            ),
-          if (u != null)
-            ListTile(
-              leading: avatar(text(u, ['name'], text(u, ['nickname'])),
-                  url: avatarUrl(u)),
-              title: Text(text(u, ['name'], text(u, ['nickname']))),
-              subtitle: Text('@${text(u, ['nickname'])}',
-                  style: const TextStyle(color: muted)),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => PublicProfile(nickname: text(u, ['nickname'])),
-                ),
-              ),
-            ),
-          if (u == null && error == null && !busy)
-            const Padding(
-              padding: EdgeInsets.all(24),
               child: Text(
-                'Введите точный никнейм. Поиск по части имени в API пока '
-                'не подтверждён.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: muted, height: 1.5),
+                error!,
+                style: const TextStyle(color: Colors.orangeAccent),
               ),
             ),
+          Expanded(
+            child: !searched
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'Введите часть имени или никнейма, чтобы найти людей.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: muted, height: 1.5),
+                    ),
+                  )
+                : results.isEmpty
+                    ? const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'Никого не нашли. Проверьте написание.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: muted, height: 1.5),
+                        ),
+                      )
+                    : RefreshIndicator(
+                        onRefresh: _search,
+                        child: ListView.builder(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          itemCount: results.length,
+                          itemBuilder: (_, i) {
+                            final u = results[i];
+                            final nick = text(u, ['nickname']);
+                            final name = text(
+                              u,
+                              ['name'],
+                              nick.isEmpty ? 'Пользователь' : nick,
+                            );
+                            return ListTile(
+                              leading: avatar(name, url: avatarUrl(u)),
+                              title: Text(name),
+                              subtitle: nick.isEmpty
+                                  ? null
+                                  : Text('@$nick',
+                                      style: const TextStyle(color: muted)),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: nick.isEmpty
+                                  ? null
+                                  : () => Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              PublicProfile(nickname: nick),
+                                        ),
+                                      ),
+                            );
+                          },
+                        ),
+                      ),
+          ),
         ],
       ),
     );

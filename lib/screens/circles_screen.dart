@@ -1,20 +1,15 @@
-import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../util.dart';
-import '../widgets/image_viewer.dart';
+import '../widgets/neo_loader.dart';
+import 'chat_screen.dart';
+import 'profile_screen.dart';
 
-const _timeKeys = ['created_at', 'date', 'time', 'created', 'ts', 'timestamp'];
-
-String _shortTime(DateTime d) =>
-    sameDay(d, DateTime.now()) ? hhmm(d) : dayLabel(d);
-
-/// Вкладка «Кружки»: список диалогов с msg.grustnogram.ru.
-/// Формат ответа известен лишь частично (id, last_message.message),
-/// поэтому поля читаются осторожно.
+/// Вкладка «Кружки»: беседы (диалоги) и каталог кружков.
 class CirclesTab extends StatefulWidget {
   const CirclesTab({super.key});
 
@@ -23,56 +18,211 @@ class CirclesTab extends StatefulWidget {
 }
 
 class _CirclesTabState extends State<CirclesTab> {
+  final searchController = TextEditingController();
+  int mode = 0; // 0 — беседы, 1 — каталог
+  bool myOnly = false;
+  String query = '';
   List<Map<String, dynamic>> items = [];
+  Object? cursor;
   bool loading = true;
+  bool loadingMore = false;
+  bool hasMore = false;
   String? error;
+
+  int get _pageSize => mode == 0 ? 20 : 10;
 
   @override
   void initState() {
     super.initState();
-    load();
+    _load(reset: true);
   }
 
-  Future<void> load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
+  @override
+  void dispose() {
+    searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (reset) {
+      if (mounted) {
+        setState(() {
+          loading = true;
+          error = null;
+        });
+      }
+    } else {
+      if (loadingMore || !hasMore) return;
+      setState(() => loadingMore = true);
+    }
     try {
-      final raw = await Api.dialogs();
+      final List<dynamic> raw;
+      final q = query.trim().isEmpty ? null : query.trim();
+      if (mode == 0) {
+        raw = await Api.dialogs(
+          limit: _pageSize,
+          q: q,
+          lastMsgTime: reset ? null : cursor,
+        );
+      } else {
+        raw = await Api.circleList(
+          limit: _pageSize,
+          type: myOnly ? null : 1,
+          own: myOnly,
+          q: q,
+          lastCircleId: reset ? null : cursor,
+        );
+      }
+      final list = raw.whereType<Map>().map(asMap).toList();
       if (!mounted) return;
-      setState(() => items = raw.whereType<Map>().map(asMap).toList());
+      setState(() {
+        if (reset) items = [];
+        final known = items.map((m) => text(m, ['id'])).toSet();
+        final fresh = list.where((m) => !known.contains(text(m, ['id']))).toList();
+        items.addAll(fresh);
+        hasMore = list.length >= _pageSize && fresh.isNotEmpty;
+        if (list.isNotEmpty) cursor = _cursorOf(list.last);
+      });
     } catch (e) {
-      if (mounted) setState(() => error = cleanError(e));
+      if (mounted && reset) setState(() => error = cleanError(e));
+      if (mounted && !reset) snack(context, cleanError(e));
     } finally {
-      if (mounted) setState(() => loading = false);
+      if (mounted) {
+        setState(() {
+          loading = false;
+          loadingMore = false;
+        });
+      }
     }
   }
 
-  String _title(Map<String, dynamic> d) => text(
-        d,
-        ['title', 'name', 'nickname'],
-        text(asMap(d['user']), ['name', 'nickname'], 'Диалог'),
-      );
+  Object? _cursorOf(Map<String, dynamic> m) {
+    if (mode == 1) return pick(m, ['id']);
+    final direct = pick(m, ['last_msg_time']);
+    if (direct != null) return direct;
+    final last = asMap(m['last_message']);
+    return pick(last, ['created_at', 'time', 'date']) ??
+        pick(m, ['created_at']);
+  }
+
+  void _switchMode(int value) {
+    if (mode == value) return;
+    setState(() {
+      mode = value;
+      items = [];
+      cursor = null;
+      hasMore = false;
+    });
+    _load(reset: true);
+  }
+
+  void _toggleMyOnly(bool value) {
+    if (myOnly == value) return;
+    setState(() {
+      myOnly = value;
+      items = [];
+      cursor = null;
+      hasMore = false;
+    });
+    _load(reset: true);
+  }
+
+  Future<void> _openCreate() async {
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => const CircleEditScreen()),
+    );
+    if (ok == true && mounted) _load(reset: true);
+  }
 
   @override
   Widget build(BuildContext context) {
     return RefreshIndicator(
-      onRefresh: load,
+      onRefresh: () => _load(reset: true),
       child: ListView(
-        padding: const EdgeInsets.all(18),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 100),
         children: [
-          const Text('Кружки',
-              style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800)),
-          const SizedBox(height: 18),
-          if (loading && items.isEmpty)
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(30),
-                child: CircularProgressIndicator(),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Кружки',
+                  style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+                ),
               ),
+              if (mode == 1)
+                TextButton.icon(
+                  onPressed: _openCreate,
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Создать'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              ChoiceChip(
+                label: const Text('Беседы'),
+                selected: mode == 0,
+                onSelected: (_) => _switchMode(0),
+              ),
+              ChoiceChip(
+                label: const Text('Каталог'),
+                selected: mode == 1,
+                onSelected: (_) => _switchMode(1),
+              ),
+            ],
+          ),
+          if (mode == 1) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Все кружки'),
+                  selected: !myOnly,
+                  onSelected: (_) => _toggleMyOnly(false),
+                ),
+                ChoiceChip(
+                  label: const Text('Мои кружки'),
+                  selected: myOnly,
+                  onSelected: (_) => _toggleMyOnly(true),
+                ),
+              ],
             ),
-          if (error != null)
+          ],
+          const SizedBox(height: 12),
+          TextField(
+            controller: searchController,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (value) {
+              setState(() => query = value.trim());
+              _load(reset: true);
+            },
+            decoration: dec(mode == 0 ? 'Поиск по беседам' : 'Поиск по кружкам')
+                .copyWith(
+              prefixIcon: const Icon(Icons.search_rounded, color: muted),
+              suffixIcon: query.isEmpty
+                  ? null
+                  : IconButton(
+                      onPressed: () {
+                        searchController.clear();
+                        setState(() => query = '');
+                        _load(reset: true);
+                      },
+                      icon: const Icon(Icons.close, color: muted),
+                    ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (loading && items.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(30),
+              child: Center(child: NeoLoader(height: 96)),
+            ),
+          if (error != null && items.isEmpty)
             Container(
               padding: const EdgeInsets.all(17),
               decoration: BoxDecoration(
@@ -82,34 +232,76 @@ class _CirclesTabState extends State<CirclesTab> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Кружки не загрузились',
-                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  Text(
+                    mode == 0 ? 'Беседы не загрузились' : 'Кружки не загрузились',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
                   const SizedBox(height: 7),
                   Text(error!,
                       style: const TextStyle(color: muted, fontSize: 12)),
-                  TextButton(onPressed: load, child: const Text('Повторить')),
+                  TextButton(
+                    onPressed: () => _load(reset: true),
+                    child: const Text('Повторить'),
+                  ),
                 ],
               ),
             ),
           if (!loading && error == null && items.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(30),
-              child: Text('Диалогов пока нет.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: muted)),
+            Padding(
+              padding: const EdgeInsets.all(28),
+              child: Text(
+                mode == 0
+                    ? 'Бесед пока нет.'
+                    : (myOnly
+                        ? 'Вы пока не состоите в кружках.'
+                        : 'Кружков пока нет.'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: muted),
+              ),
             ),
-          ...items.map(_tile),
+          ...items.map(mode == 0 ? _dialogTile : _circleTile),
+          if (hasMore)
+            Center(
+              child: TextButton(
+                onPressed: loadingMore ? null : () => _load(),
+                child: Text(loadingMore ? 'Загружаем…' : 'Показать ещё'),
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _tile(Map<String, dynamic> d) {
+  String _titleOf(Map<String, dynamic> m) => text(
+        m,
+        ['title', 'name', 'nickname'],
+        text(asMap(m['user']), ['name', 'nickname'], 'Беседа'),
+      );
+
+  Future<void> _openCircle(Map<String, dynamic> c) async {
+    final id = text(c, ['id']);
+    if (id.isEmpty) return;
+    final changed = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CircleScreen(circleId: id, initial: c),
+      ),
+    );
+    if (changed == true && mounted) _load(reset: true);
+  }
+
+  Widget _dialogTile(Map<String, dynamic> d) {
     final id = text(d, ['id']);
-    final title = _title(d);
+    final title = _titleOf(d);
     final last = asMap(d['last_message']);
-    final preview = text(last, ['message']);
-    final when = parseTime(pick(last, _timeKeys));
+    var preview = text(last, ['message']);
+    if (preview.isEmpty && attachmentMaps(last['attachments']).isNotEmpty) {
+      preview = 'Вложение';
+    }
+    final when = parseTime(pick(d, ['last_msg_time']) ??
+        pick(last, ['created_at', 'time', 'date']));
+    final unread = int.tryParse(text(d, ['new_msg_count'])) ?? 0;
+    final pinned = truthy(d['pinned']);
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
@@ -117,486 +309,1370 @@ class _CirclesTabState extends State<CirclesTab> {
         borderRadius: BorderRadius.circular(16),
       ),
       child: ListTile(
-        leading: avatar(title, url: avatarUrl(d)),
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        leading: avatar(title, radius: 22, url: avatarUrl(d)),
+        title: Row(
+          children: [
+            if (pinned)
+              const Padding(
+                padding: EdgeInsets.only(right: 4),
+                child: Icon(Icons.push_pin_rounded, size: 13, color: muted),
+              ),
+            Expanded(
+              child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
         subtitle: preview.isEmpty
             ? null
-            : Text(preview,
+            : Text(
+                preview,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: muted)),
-        trailing: when == null
-            ? null
-            : Text(_shortTime(when),
-                style: const TextStyle(color: Colors.white38, fontSize: 11)),
-        onTap: id.isEmpty
-            ? null
-            : () => Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ChatScreen(id: id, title: title),
+                style: TextStyle(
+                  color: unread > 0 ? Colors.white70 : muted,
+                  fontWeight: unread > 0 ? FontWeight.w700 : FontWeight.normal,
+                ),
+              ),
+        trailing: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (when != null)
+              Text(timeAgo(when),
+                  style: const TextStyle(color: Colors.white38, fontSize: 10)),
+            if (unread > 0)
+              Container(
+                margin: const EdgeInsets.only(top: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  unread > 99 ? '99+' : '$unread',
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
+              ),
+          ],
+        ),
+        onTap: id.isEmpty
+            ? null
+            : () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ChatScreen(
+                      circleId: id,
+                      title: title,
+                    ),
+                  ),
+                );
+                if (mounted) _load(reset: true);
+              },
+      ),
+    );
+  }
+
+  Widget _circleTile(Map<String, dynamic> c) {
+    final title = _titleOf(c);
+    final nick = text(c, ['nickname']);
+    final desc = text(c, ['desc', 'description']);
+    final usersRaw = c['users'];
+    final users = usersRaw is List
+        ? '${usersRaw.length}'
+        : (usersRaw?.toString() ?? '');
+    final closed = truthy(c['privacy']);
+    final inCircle = truthy(c['in_circle']);
+    final requested = truthy(c['request_sent']);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: panel,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+        leading: avatar(title, radius: 24, url: avatarUrl(c)),
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (nick.isNotEmpty)
+              Text('@$nick',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: muted, fontSize: 11)),
+            if (desc.isNotEmpty)
+              Text(
+                desc,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              runSpacing: 3,
+              children: [
+                if (closed)
+                  const _MiniBadge(icon: Icons.lock_outline, text: 'закрытый'),
+                if (users.isNotEmpty)
+                  _MiniBadge(icon: Icons.people_outline, text: users),
+                if (inCircle)
+                  const _MiniBadge(
+                      icon: Icons.check_circle_outline, text: 'вы в кружке'),
+                if (requested && !inCircle)
+                  const _MiniBadge(
+                      icon: Icons.hourglass_bottom_rounded,
+                      text: 'заявка отправлена'),
+              ],
+            ),
+          ],
+        ),
+        trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+        onTap: () => _openCircle(c),
       ),
     );
   }
 }
 
-class ChatScreen extends StatefulWidget {
-  const ChatScreen({super.key, required this.id, required this.title});
+class _MiniBadge extends StatelessWidget {
+  const _MiniBadge({required this.icon, required this.text});
 
-  final String id;
-  final String title;
+  final IconData icon;
+  final String text;
 
   @override
-  State<ChatScreen> createState() => _ChatScreenState();
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: muted),
+          const SizedBox(width: 3),
+          Text(text, style: const TextStyle(fontSize: 10, color: muted)),
+        ],
+      );
 }
 
-class _ChatScreenState extends State<ChatScreen> {
-  final input = TextEditingController();
-  final scroll = ScrollController();
-  Timer? timer;
-  List<Map<String, dynamic>> items = [];
+bool _isOwner(Map<String, dynamic> c) {
+  final role = pick(c, ['user_role']);
+  if (role != null) {
+    return role.toString() == '0' && truthy(c['in_circle']);
+  }
+  return truthy(c['my']) || truthy(c['owner']) || truthy(c['is_owner']);
+}
+
+String _circleTitle(Map<String, dynamic> c) => text(
+      c,
+      ['title', 'name', 'nickname'],
+      'Кружок',
+    );
+
+/// Экран кружка: вступление/заявка, чат, настройки владельца, жалоба.
+class CircleScreen extends StatefulWidget {
+  const CircleScreen({super.key, required this.circleId, this.initial});
+
+  final String circleId;
+  final Map<String, dynamic>? initial;
+
+  @override
+  State<CircleScreen> createState() => _CircleScreenState();
+}
+
+class _CircleScreenState extends State<CircleScreen> {
+  Map<String, dynamic>? circle;
   bool loading = true;
-  bool sending = false;
+  bool busy = false;
   String? error;
-  String? myId;
-  Map<String, dynamic>? replyTo;
 
   @override
   void initState() {
     super.initState();
-    _loadMe();
-    _load(forceBottom: true);
-    // Автообновление: новые сообщения подтягиваются раз в 10 секунд.
-    timer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted && !sending) _load(silent: true);
-    });
+    circle = widget.initial == null
+        ? null
+        : Map<String, dynamic>.from(widget.initial!);
+    _load();
   }
 
-  @override
-  void dispose() {
-    timer?.cancel();
-    input.dispose();
-    scroll.dispose();
-    super.dispose();
-  }
-
-  Future<void> _loadMe() async {
-    try {
-      final u = await Api.me();
-      myId = pick(u, ['id', 'user_id'])?.toString();
-      if (mounted) setState(() {});
-    } catch (_) {
-      // Без своего id опираемся на признак my из сообщений.
-    }
-  }
-
-  Future<void> _load({bool silent = false, bool forceBottom = false}) async {
-    if (!silent) {
+  Future<void> _load() async {
+    if (mounted) {
       setState(() {
         loading = true;
         error = null;
       });
     }
     try {
-      final raw = await Api.circleMessages(widget.id);
-      final list = raw.whereType<Map>().map(asMap).toList();
-      // Порядок в ответе не подтверждён: упорядочиваем по id, если он числовой.
-      final ids = list.map((m) => int.tryParse(text(m, ['id']))).toList();
-      if (list.length > 1 && !ids.contains(null)) {
-        list.sort((a, b) => int.parse(text(a, ['id']))
-            .compareTo(int.parse(text(b, ['id']))));
-      }
+      final fresh = await Api.circle(widget.circleId);
       if (!mounted) return;
-      final atBottom = !scroll.hasClients ||
-          scroll.position.pixels >= scroll.position.maxScrollExtent - 120;
-      final changed = list.length != items.length ||
-          (list.isNotEmpty &&
-              items.isNotEmpty &&
-              text(list.last, ['id']) != text(items.last, ['id']));
-      if (changed || !silent) setState(() => items = list);
-      if (forceBottom || (changed && atBottom)) _toBottom();
+      setState(() => circle = Map<String, dynamic>.from(fresh));
     } catch (e) {
-      if (mounted && !silent) setState(() => error = cleanError(e));
+      if (mounted && circle == null) setState(() => error = cleanError(e));
     } finally {
-      if (mounted && !silent) setState(() => loading = false);
+      if (mounted) setState(() => loading = false);
     }
   }
 
-  void _toBottom() {
-    void jump() {
-      if (scroll.hasClients) scroll.jumpTo(scroll.position.maxScrollExtent);
-    }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      jump();
-      // Высота пузырьков уточняется после отрисовки — прыгаем ещё раз.
-      Future.delayed(const Duration(milliseconds: 150), () {
-        if (mounted) jump();
-      });
-    });
-    WidgetsBinding.instance.scheduleFrame();
-  }
-
-  Future<void> _send() async {
-    final body = input.text.trim();
-    if (body.isEmpty || sending) return;
-    setState(() => sending = true);
+  Future<void> _run(Future<void> Function() action, String done,
+      {bool reload = true}) async {
+    if (busy) return;
+    setState(() => busy = true);
     try {
-      await Api.sendMessage(
-        widget.id,
-        body,
-        replyTo: replyTo == null ? 0 : text(replyTo!, ['id']),
-      );
-      input.clear();
-      if (mounted) setState(() => replyTo = null);
-      await _load(silent: true, forceBottom: true);
+      await action();
+      if (mounted) snack(context, done);
+      if (reload && mounted) await _load();
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
     } finally {
-      if (mounted) setState(() => sending = false);
+      if (mounted) setState(() => busy = false);
     }
   }
 
-  Future<void> _delete(String id) async {
+  Future<void> _joinOrRequest() async {
+    final c = circle;
+    if (c == null || busy) return;
+    final closed = truthy(c['privacy']);
+    if (!closed) {
+      await _run(() => Api.enjoyCircle(widget.circleId),
+          'Вы вступили в кружок.');
+      return;
+    }
+    final controller = TextEditingController();
+    final text0 = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Заявка на вступление'),
+        content: TextField(
+          controller: controller,
+          maxLines: 4,
+          maxLength: 500,
+          decoration: dec('Расскажите, почему хотите вступить'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Отправить'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text0 == null || !mounted) return;
+    if (text0.isEmpty) {
+      snack(context, 'Напишите пару слов о себе.');
+      return;
+    }
+    if (busy) return;
+    setState(() => busy = true);
     try {
-      await Api.deleteMessage(id);
+      await Api.requestCircle(widget.circleId, text0);
+      if (!mounted) return;
+      setState(() => circle!['request_sent'] = 1);
+      snack(context, 'Заявка отправлена.');
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _leave() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Выйти из кружка?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Выйти'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _run(() => Api.leaveCircle(widget.circleId), 'Вы вышли из кружка.');
+  }
+
+  Future<void> _toggle(String field, Future<void> Function(bool) action,
+      {bool defaultValue = true}) async {
+    final c = circle;
+    if (c == null || busy) return;
+    final current =
+        c[field] == null ? defaultValue : truthy(c[field]);
+    setState(() => busy = true);
+    try {
+      await action(!current);
       if (mounted) {
-        setState(() => items.removeWhere((m) => text(m, ['id']) == id));
+        setState(() => c[field] = !current ? 1 : 0);
       }
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
-  bool _isMine(Map<String, dynamic> m) {
-    if (truthy(m['my'])) return true;
-    final uid = pick(m, ['user_id']) ?? pick(asMap(m['user']), ['id', 'user_id']);
-    return myId != null && uid != null && uid.toString() == myId;
-  }
-
-  String _author(Map<String, dynamic> m) =>
-      text(m, ['nickname', 'name'], text(asMap(m['user']), ['name', 'nickname']));
-
-  Map<String, dynamic>? _replyOf(Map<String, dynamic> m) {
-    final inline = asMap(m['reply_msg']);
-    if (inline.isNotEmpty) return inline;
-    final rid = text(m, ['reply_to']);
-    if (rid.isEmpty || rid == '0') return null;
-    for (final x in items) {
-      if (text(x, ['id']) == rid) return x;
+  Future<void> _delete() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Удалить кружок?'),
+        content: const Text('Все сообщения и участники будут удалены.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      await Api.deleteCircle(widget.circleId);
+      if (mounted) {
+        snack(context, 'Кружок удалён.');
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => busy = false);
+        snack(context, cleanError(e));
+      }
     }
-    return null;
   }
 
-  Future<void> _actions(Map<String, dynamic> m) async {
-    final id = text(m, ['id']);
-    final body = text(m, ['message', 'text']);
-    final mine = _isMine(m);
-    final choice = await showModalBottomSheet<String>(
+  Future<void> _clearChat() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Очистить историю чата?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Очистить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await _run(() => Api.clearChat(widget.circleId), 'История чата очищена.',
+        reload: false);
+  }
+
+  Future<void> _complain() async {
+    final type = await showModalBottomSheet<int>(
       context: context,
       backgroundColor: panel,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (id.isNotEmpty)
-              ListTile(
-                leading: const Icon(Icons.reply_rounded),
-                title: const Text('Ответить'),
-                onTap: () => Navigator.pop(ctx, 'reply'),
-              ),
-            if (body.isNotEmpty)
-              ListTile(
-                leading: const Icon(Icons.copy_rounded),
-                title: const Text('Копировать текст'),
-                onTap: () => Navigator.pop(ctx, 'copy'),
-              ),
-            if (mine && id.isNotEmpty)
-              ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('Удалить'),
-                onTap: () => Navigator.pop(ctx, 'delete'),
-              ),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Пожаловаться на кружок',
+                  style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+            ListTile(
+              title: const Text('Спам или реклама'),
+              onTap: () => Navigator.pop(ctx, 1),
+            ),
+            ListTile(
+              title: const Text('Оскорбление или травля'),
+              onTap: () => Navigator.pop(ctx, 2),
+            ),
+            ListTile(
+              title: const Text('Запрещённый контент'),
+              onTap: () => Navigator.pop(ctx, 3),
+            ),
           ],
         ),
       ),
     );
-    if (!mounted || choice == null) return;
-    switch (choice) {
-      case 'reply':
-        setState(() => replyTo = m);
-      case 'copy':
-        await Clipboard.setData(ClipboardData(text: body));
-        if (mounted) snack(context, 'Текст скопирован.');
-      case 'delete':
-        await _delete(id);
+    if (type == null || !mounted) return;
+    await _run(() => Api.reportCircle(widget.circleId, type: type),
+        'Жалоба отправлена.', reload: false);
+  }
+
+  Future<void> _openChat(String title) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChatScreen(circleId: widget.circleId, title: title),
+      ),
+    );
+    if (mounted) _load();
+  }
+
+  Future<void> _openEdit() async {
+    final c = circle;
+    if (c == null) return;
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CircleEditScreen(
+          circleId: widget.circleId,
+          initial: c,
+        ),
+      ),
+    );
+    if (ok == true && mounted) _load();
+  }
+
+  Future<void> _openRequests() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: panel,
+      builder: (_) => CircleRequestsSheet(circleId: widget.circleId),
+    );
+    if (mounted) _load();
+  }
+
+  void _openMembers() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: panel,
+      builder: (_) => CircleUsersSheet(circleId: widget.circleId),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = circle;
+    Widget body;
+    if (c == null && loading) {
+      body = const Center(child: NeoLoader(height: 108));
+    } else if (c == null) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(error ?? 'Кружок не найден.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: muted)),
+              const SizedBox(height: 10),
+              OutlinedButton(onPressed: _load, child: const Text('Повторить')),
+            ],
+          ),
+        ),
+      );
+    } else {
+      body = _body(c);
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(c == null ? 'Кружок' : _circleTitle(c)),
+        actions: [
+          IconButton(
+            onPressed: loading ? null : _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: body,
+    );
+  }
+
+  Widget _body(Map<String, dynamic> c) {
+    final title = _circleTitle(c);
+    final nick = text(c, ['nickname']);
+    final desc = text(c, ['desc', 'description']);
+    final url = text(c, ['url']);
+    final tags = tagsOf(c);
+    final closed = truthy(c['privacy']);
+    final anon = truthy(c['anon']);
+    final inCircle = truthy(c['in_circle']);
+    final requested = truthy(c['request_sent']);
+    final owner = _isOwner(c);
+    final usersRaw = c['users'];
+    final usersCount = usersRaw is List ? usersRaw.length : (int.tryParse('${usersRaw ?? ''}') ?? 0);
+    final requestsCount = int.tryParse(text(c, ['requests_count'])) ?? 0;
+    return RefreshIndicator(
+      onRefresh: _load,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
+        children: [
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(error!,
+                  style: const TextStyle(color: Colors.orangeAccent, fontSize: 12)),
+            ),
+          Center(child: avatar(title, radius: 46, fontSize: 30, url: avatarUrl(c))),
+          const SizedBox(height: 14),
+          Center(
+            child: Text(
+              title,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+            ),
+          ),
+          if (nick.isNotEmpty)
+            Center(child: Text('@$nick', style: const TextStyle(color: muted))),
+          const SizedBox(height: 10),
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              if (closed)
+                const _MiniBadge(icon: Icons.lock_outline, text: 'закрытый кружок'),
+              if (anon)
+                const _MiniBadge(icon: Icons.theater_comedy_outlined, text: 'анонимный'),
+              if (usersCount > 0)
+                _MiniBadge(
+                    icon: Icons.people_outline,
+                    text: '$usersCount ${plural(usersCount, 'участник', 'участника', 'участников')}'),
+              if (owner)
+                const _MiniBadge(icon: Icons.star_outline_rounded, text: 'вы владелец'),
+            ],
+          ),
+          if (desc.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            Text(desc,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, height: 1.5)),
+          ],
+          if (url.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Center(
+              child: Text(url,
+                  style: const TextStyle(
+                      color: Colors.lightBlueAccent, fontSize: 12)),
+            ),
+          ],
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: tags
+                  .map((t) => Text('#$t',
+                      style: const TextStyle(
+                          color: Colors.lightBlueAccent, fontSize: 12)))
+                  .toList(),
+            ),
+          ],
+          const SizedBox(height: 22),
+          if (!inCircle && !owner) ...[
+            if (closed)
+              SizedBox(
+                height: 50,
+                child: FilledButton(
+                  onPressed: busy || requested ? null : _joinOrRequest,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                  ),
+                  child: Text(
+                    requested ? 'Заявка отправлена' : 'Отправить заявку',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                ),
+              )
+            else
+              SizedBox(
+                height: 50,
+                child: FilledButton(
+                  onPressed: busy ? null : _joinOrRequest,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                  ),
+                  child: const Text('Вступить',
+                      style: TextStyle(fontWeight: FontWeight.w800)),
+                ),
+              ),
+          ],
+          if (inCircle || owner) ...[
+            SizedBox(
+              height: 50,
+              child: FilledButton.icon(
+                onPressed: () => _openChat(title),
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
+                ),
+                icon: const Icon(Icons.forum_outlined),
+                label: const Text('Открыть чат',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _openMembers,
+                    icon: const Icon(Icons.people_outline, size: 18),
+                    label: const Text('Участники'),
+                  ),
+                ),
+                if (!owner) ...[
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: busy ? null : _leave,
+                      icon: const Icon(Icons.logout_rounded, size: 18),
+                      label: const Text('Выйти'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+          if (owner) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _openEdit,
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              label: const Text('Редактировать кружок'),
+            ),
+            if (closed || requestsCount > 0) ...[
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _openRequests,
+                icon: const Icon(Icons.how_to_reg_outlined, size: 18),
+                label: Text('Заявки на вступление${requestsCount > 0 ? ' ($requestsCount)' : ''}'),
+              ),
+            ],
+            const SizedBox(height: 16),
+            Container(
+              decoration: BoxDecoration(
+                color: panel,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    value: c['notifications'] == null
+                        ? true
+                        : truthy(c['notifications']),
+                    onChanged: busy
+                        ? null
+                        : (v) => _toggle('notifications',
+                            (value) => Api.circleNotifications(widget.circleId, value)),
+                    title: const Text('Уведомления'),
+                    subtitle: const Text('Сообщения кружка в списке уведомлений',
+                        style: TextStyle(color: muted, fontSize: 11)),
+                  ),
+                  SwitchListTile(
+                    value: c['posts_view'] == null
+                        ? true
+                        : truthy(c['posts_view']),
+                    onChanged: busy
+                        ? null
+                        : (v) => _toggle('posts_view',
+                            (value) => Api.circlePostsView(widget.circleId, value)),
+                    title: const Text('Показывать публикации'),
+                    subtitle: const Text('Публикации кружка видны в ленте',
+                        style: TextStyle(color: muted, fontSize: 11)),
+                  ),
+                  SwitchListTile(
+                    value: truthy(c['pinned']),
+                    onChanged: busy
+                        ? null
+                        : (v) => _toggle('pinned',
+                            (value) => Api.pinCircle(widget.circleId, value),
+                            defaultValue: false),
+                    title: const Text('Закрепить чат'),
+                    subtitle: const Text('Закреплённый кружок вверху списка бесед',
+                        style: TextStyle(color: muted, fontSize: 11)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _clearChat,
+              icon: const Icon(Icons.cleaning_services_outlined, size: 18),
+              label: const Text('Очистить историю чата'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: busy ? null : _delete,
+              style: OutlinedButton.styleFrom(foregroundColor: Colors.redAccent),
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('Удалить кружок'),
+            ),
+          ],
+          if (!owner) ...[
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _complain,
+                icon: const Icon(Icons.flag_outlined, size: 16, color: muted),
+                label: const Text('Пожаловаться',
+                    style: TextStyle(color: muted, fontSize: 12)),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Создание и редактирование кружка (POST /circles, PUT /circles/{id}).
+class CircleEditScreen extends StatefulWidget {
+  const CircleEditScreen({super.key, this.circleId, this.initial});
+
+  final String? circleId;
+  final Map<String, dynamic>? initial;
+
+  @override
+  State<CircleEditScreen> createState() => _CircleEditScreenState();
+}
+
+class _CircleEditScreenState extends State<CircleEditScreen> {
+  final title = TextEditingController();
+  final nickname = TextEditingController();
+  final desc = TextEditingController();
+  final requestDesc = TextEditingController();
+  final url = TextEditingController();
+  final tags = TextEditingController();
+  String? avatarLink;
+  String? localAvatar;
+  List<String> tagSuggestions = [];
+  bool closed = false;
+  bool anon = false;
+  bool authorOnly = false;
+  bool hide = false;
+  bool moment = false;
+  bool busy = false;
+  bool uploading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final m = widget.initial;
+    if (m != null) {
+      title.text = text(m, ['title']);
+      nickname.text = text(m, ['nickname']);
+      desc.text = text(m, ['desc', 'description']);
+      requestDesc.text = text(m, ['request_desc']);
+      url.text = text(m, ['url']);
+      tags.text = tagsOf(m).join(', ');
+      avatarLink = avatarUrl(m);
+      closed = truthy(m['privacy']);
+      anon = truthy(m['anon']);
+      authorOnly = truthy(m['can_write']);
+      hide = truthy(m['hide']);
+      moment = truthy(m['moment']);
+    }
+    _loadTagSuggestions();
+  }
+
+  @override
+  void dispose() {
+    title.dispose();
+    nickname.dispose();
+    desc.dispose();
+    requestDesc.dispose();
+    url.dispose();
+    tags.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadTagSuggestions() async {
+    try {
+      final raw = await Api.circleTags();
+      final out = <String>[];
+      for (final item in raw) {
+        final t = item is Map
+            ? text(item, ['tag', 'title', 'name', 'text'])
+            : (item?.toString() ?? '');
+        final clean = t.replaceFirst(RegExp(r'^#'), '').trim();
+        if (clean.isNotEmpty && !out.contains(clean)) out.add(clean);
+      }
+      if (mounted) setState(() => tagSuggestions = out.take(24).toList());
+    } catch (_) {
+      // Подсказки тегов необязательны.
+    }
+  }
+
+  Future<void> _pickAvatar() async {
+    if (uploading || busy) return;
+    try {
+      final photo = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 90,
+      );
+      if (photo == null || !mounted) return;
+      setState(() => uploading = true);
+      final link = await Api.uploadPhoto(photo);
+      if (!mounted) return;
+      setState(() {
+        avatarLink = link;
+        localAvatar = photo.path;
+      });
+    } catch (e) {
+      if (mounted) snack(context, 'Не удалось загрузить аватар: ${cleanError(e)}');
+    } finally {
+      if (mounted) setState(() => uploading = false);
+    }
+  }
+
+  void _addTag(String tag) {
+    final current = tags.text
+        .split(RegExp(r'[,\s]+'))
+        .map((s) => s.replaceFirst(RegExp(r'^#'), '').trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (current.contains(tag)) return;
+    current.add(tag);
+    setState(() => tags.text = current.join(', '));
+  }
+
+  Future<void> _save() async {
+    if (busy || uploading) return;
+    final titleValue = title.text.trim();
+    if (titleValue.isEmpty) {
+      snack(context, 'Название кружка не может быть пустым.');
+      return;
+    }
+    final tagsList = tags.text
+        .split(RegExp(r'[,\s]+'))
+        .map((s) => s.replaceFirst(RegExp(r'^#'), '').trim())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    if (tagsList.length > 20) {
+      snack(context, 'Можно указать не больше 20 тегов.');
+      return;
+    }
+    final data = <String, Object?>{
+      'title': titleValue,
+      'nickname': nickname.text.trim(),
+      'avatar': avatarLink ?? '',
+      'desc': desc.text.trim(),
+      'privacy': closed ? 1 : 0,
+      'anon': anon ? 1 : 0,
+      'can_write': authorOnly ? 1 : 0,
+      'hide': hide ? 1 : 0,
+      'request_desc': requestDesc.text.trim(),
+      'tags': tagsList,
+      'url': url.text.trim(),
+      'moment': moment ? 1 : 0,
+    };
+    setState(() => busy = true);
+    try {
+      if (widget.circleId == null) {
+        await Api.createCircle(data);
+      } else {
+        await Api.updateCircle(widget.circleId!, data);
+      }
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget _avatarPreview() {
+    final local = localAvatar;
+    if (local != null && local.isNotEmpty) {
+      return CircleAvatar(
+        radius: 44,
+        backgroundColor: Colors.white12,
+        backgroundImage: FileImage(File(local)),
+      );
+    }
+    return avatar(
+      title.text.trim().isEmpty ? 'К' : title.text.trim(),
+      radius: 44,
+      fontSize: 28,
+      url: avatarLink,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.circleId != null;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(editing ? 'Редактировать кружок' : 'Новый кружок'),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: TextButton(
+              onPressed: busy || uploading ? null : _save,
+              child: Text(busy ? 'Сохраняем…' : 'Сохранить'),
+            ),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 40),
+        children: [
+          Center(
+            child: Stack(
+              children: [
+                GestureDetector(onTap: _pickAvatar, child: _avatarPreview()),
+                Positioned(
+                  right: -2,
+                  bottom: -2,
+                  child: Material(
+                    color: Colors.white,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _pickAvatar,
+                      child: Padding(
+                        padding: const EdgeInsets.all(7),
+                        child: uploading
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.black,
+                                ),
+                              )
+                            : const Icon(Icons.camera_alt_rounded,
+                                size: 18, color: Colors.black),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          TextField(
+            controller: title,
+            maxLength: 100,
+            decoration: dec('Название кружка'),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: nickname,
+            autocorrect: false,
+            decoration: dec('Никнейм кружка (латиницей, необязательно)'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: desc,
+            maxLines: 4,
+            maxLength: 1000,
+            decoration: dec('Описание'),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: url,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            decoration: dec('Ссылка'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: tags,
+            decoration: dec('Теги через запятую'),
+          ),
+          if (tagSuggestions.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: tagSuggestions
+                  .map((t) => ActionChip(
+                        label: Text('#$t'),
+                        onPressed: () => _addTag(t),
+                      ))
+                  .toList(),
+            ),
+          ],
+          const SizedBox(height: 16),
+          Container(
+            decoration: BoxDecoration(
+              color: panel,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              children: [
+                SwitchListTile(
+                  value: closed,
+                  onChanged: (v) => setState(() => closed = v),
+                  title: const Text('Закрытый кружок'),
+                  subtitle: const Text(
+                    'Вступить можно только по заявке, которую одобрит автор.',
+                    style: TextStyle(color: muted, fontSize: 11),
+                  ),
+                ),
+                if (closed) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: TextField(
+                      controller: requestDesc,
+                      maxLines: 3,
+                      maxLength: 500,
+                      decoration: dec('Что написать в заявке'),
+                    ),
+                  ),
+                ],
+                SwitchListTile(
+                  value: anon,
+                  onChanged: (v) => setState(() => anon = v),
+                  title: const Text('Анонимный кружок'),
+                  subtitle: const Text(
+                    'Участники не видят имён друг друга.',
+                    style: TextStyle(color: muted, fontSize: 11),
+                  ),
+                ),
+                SwitchListTile(
+                  value: authorOnly,
+                  onChanged: (v) => setState(() => authorOnly = v),
+                  title: const Text('Писать может только автор'),
+                  subtitle: const Text(
+                    'Остальные участники только читают.',
+                    style: TextStyle(color: muted, fontSize: 11),
+                  ),
+                ),
+                SwitchListTile(
+                  value: hide,
+                  onChanged: (v) => setState(() => hide = v),
+                  title: const Text('Скрыть из каталога'),
+                  subtitle: const Text(
+                    'Кружок не будет показываться в общем списке.',
+                    style: TextStyle(color: muted, fontSize: 11),
+                  ),
+                ),
+                SwitchListTile(
+                  value: moment,
+                  onChanged: (v) => setState(() => moment = v),
+                  title: const Text('Момент'),
+                  subtitle: const Text(
+                    'Показывать кружок в разделе моментов.',
+                    style: TextStyle(color: muted, fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            height: 52,
+            child: FilledButton(
+              onPressed: busy || uploading ? null : _save,
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black,
+              ),
+              child: busy
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(editing ? 'СОХРАНИТЬ' : 'СОЗДАТЬ КРУЖОК',
+                      style: const TextStyle(fontWeight: FontWeight.w800)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Заявки на вступление в закрытый кружок.
+class CircleRequestsSheet extends StatefulWidget {
+  const CircleRequestsSheet({super.key, required this.circleId});
+
+  final String circleId;
+
+  @override
+  State<CircleRequestsSheet> createState() => _CircleRequestsSheetState();
+}
+
+class _CircleRequestsSheetState extends State<CircleRequestsSheet> {
+  List<Map<String, dynamic>> items = [];
+  final Set<String> busy = {};
+  bool loading = true;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        error = null;
+      });
+    }
+    try {
+      final raw = await Api.circleRequests(widget.circleId);
+      if (!mounted) return;
+      setState(() => items = raw.whereType<Map>().map(asMap).toList());
+    } catch (e) {
+      if (mounted) setState(() => error = cleanError(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _answer(Map<String, dynamic> r, bool accept) async {
+    final id = text(r, ['id']);
+    if (id.isEmpty || busy.contains(id)) return;
+    setState(() => busy.add(id));
+    try {
+      await Api.answerCircleRequest(widget.circleId, id, result: accept ? 1 : 0);
+      if (mounted) {
+        setState(() => items.removeWhere((x) => text(x, ['id']) == id));
+        snack(context, accept ? 'Заявка принята.' : 'Заявка отклонена.');
+      }
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => busy.remove(id));
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    Widget body;
-    if (loading && items.isEmpty) {
-      body = const Center(child: CircularProgressIndicator());
-    } else if (error != null && items.isEmpty) {
-      body = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(error!, style: const TextStyle(color: muted)),
-        ),
-      );
-    } else if (items.isEmpty) {
-      body = const Center(
-        child: Text('Сообщений пока нет.', style: TextStyle(color: muted)),
-      );
-    } else {
-      body = RefreshIndicator(
-        onRefresh: () => _load(silent: true),
-        child: ListView.builder(
-          controller: scroll,
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(14),
-          itemCount: items.length,
-          itemBuilder: (_, i) {
-            final m = items[i];
-            final t = parseTime(pick(m, _timeKeys));
-            final prev = i > 0 ? parseTime(pick(items[i - 1], _timeKeys)) : null;
-            return Column(
-              children: [
-                if (t != null && (prev == null || !sameDay(t, prev)))
-                  _dayChip(t),
-                _bubble(m, t),
-              ],
-            );
-          },
-        ),
-      );
-    }
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [
-          IconButton(
-            onPressed: () => _load(forceBottom: true),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Expanded(child: body),
-          _composer(),
-        ],
-      ),
-    );
-  }
-
-  Widget _composer() => SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            12,
-            8,
-            4,
-            MediaQuery.of(context).viewInsets.bottom + 8,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (replyTo != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6, right: 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.reply_rounded, size: 18, color: muted),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '${_author(replyTo!)} ${text(replyTo!, ['message', 'text'])}'
-                              .trim(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: muted, fontSize: 12),
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => setState(() => replyTo = null),
-                        icon: const Icon(Icons.close, size: 18, color: muted),
-                      ),
-                    ],
-                  ),
-                ),
-              Row(
+    final height = MediaQuery.of(context).size.height * 0.7;
+    return SafeArea(
+      child: SizedBox(
+        height: height,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 8, 8),
+              child: Row(
                 children: [
-                  Expanded(
-                    child: TextField(
-                      controller: input,
-                      minLines: 1,
-                      maxLines: 4,
-                      decoration: dec('Сообщение'),
-                    ),
+                  const Expanded(
+                    child: Text('Заявки на вступление',
+                        style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
                   ),
                   IconButton(
-                    onPressed: sending ? null : _send,
-                    icon: const Icon(Icons.send_rounded),
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
                   ),
                 ],
               ),
-            ],
-          ),
-        ),
-      );
-
-  Widget _dayChip(DateTime d) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
-        child: Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            decoration: BoxDecoration(
-              color: panel,
-              borderRadius: BorderRadius.circular(12),
             ),
-            child: Text(dayLabel(d),
-                style: const TextStyle(color: muted, fontSize: 11)),
-          ),
-        ),
-      );
-
-  Widget _bubble(Map<String, dynamic> m, DateTime? when) {
-    final mine = _isMine(m);
-    final author = mine ? '' : _author(m);
-    final message = text(m, ['message', 'text']);
-    final reply = _replyOf(m);
-    final urls = attachmentUrls(m['attachments']);
-    final fg = mine ? Colors.black : Colors.white;
-    final subtle = mine ? Colors.black54 : Colors.white38;
-
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: GestureDetector(
-        onLongPress: () => _actions(m),
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.fromLTRB(14, 9, 14, 7),
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.8,
-          ),
-          decoration: BoxDecoration(
-            color: mine ? Colors.white : panel,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (author.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 3),
-                  child: Text(author,
-                      style: const TextStyle(
-                        color: Colors.lightBlueAccent,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      )),
-                ),
-              if (reply != null) _quote(reply, mine),
-              if (message.isNotEmpty)
-                Text(message, style: TextStyle(color: fg, height: 1.35)),
-              ...urls.map((u) => _attachment(u, mine)),
-              if (when != null)
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: Text(hhmm(when),
-                        style: TextStyle(color: subtle, fontSize: 10)),
-                  ),
-                ),
-            ],
-          ),
+            Expanded(child: _body()),
+          ],
         ),
       ),
     );
   }
 
-  Widget _quote(Map<String, dynamic> r, bool mine) {
-    final who = _author(r);
-    final body = text(r, ['message', 'text']);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.only(left: 8),
-      decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: mine ? Colors.black45 : muted, width: 2),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (who.isNotEmpty)
-            Text(who,
-                style: TextStyle(
-                  color: mine ? Colors.black87 : Colors.lightBlueAccent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                )),
-          Text(body,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: mine ? Colors.black54 : Colors.white60,
-                fontSize: 12,
-              )),
-        ],
-      ),
-    );
-  }
-
-  Widget _attachment(String url, bool mine) {
-    if (looksLikeImage(url)) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: GestureDetector(
-          onTap: () => ImageViewer.open(context, url),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
-            child: Image.network(
-              url,
-              width: 220,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox(
-                height: 80,
-                child: Center(
-                  child: Icon(Icons.broken_image_outlined, color: muted),
-                ),
-              ),
-            ),
-          ),
+  Widget _body() {
+    if (loading && items.isEmpty) {
+      return const Center(child: NeoLoader(height: 108));
+    }
+    if (error != null && items.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(error!, style: const TextStyle(color: muted)),
         ),
       );
     }
-    return InkWell(
-      onTap: () async {
-        await Clipboard.setData(ClipboardData(text: url));
-        if (mounted) snack(context, 'Ссылка на вложение скопирована.');
+    if (items.isEmpty) {
+      return const Center(
+        child: Text('Заявок нет.', style: TextStyle(color: muted)),
+      );
+    }
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 20),
+      itemCount: items.length,
+      itemBuilder: (_, i) {
+        final r = items[i];
+        final user = asMap(r['user']);
+        final name = text(r, ['nickname', 'name'],
+            text(user, ['nickname', 'name'], 'Пользователь'));
+        final id = text(r, ['id']);
+        final isBusy = busy.contains(id);
+        final av = avatarUrl(r) ?? avatarUrl(user);
+        return Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: soft,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              avatar(name, radius: 20, url: av),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('@${name.replaceFirst(RegExp(r'^@'), '')}',
+                        style: const TextStyle(fontWeight: FontWeight.w700)),
+                    if (text(r, ['request', 'message']).isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(text(r, ['request', 'message'])),
+                      ),
+                  ],
+                ),
+              ),
+              if (isBusy)
+                const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else ...[
+                IconButton(
+                  onPressed: () => _answer(r, true),
+                  icon: const Icon(Icons.check_rounded, color: Colors.lightGreenAccent),
+                ),
+                IconButton(
+                  onPressed: () => _answer(r, false),
+                  icon: const Icon(Icons.close_rounded, color: Colors.redAccent),
+                ),
+              ],
+            ],
+          ),
+        );
       },
-      child: Padding(
-        padding: const EdgeInsets.only(top: 6),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
+    );
+  }
+}
+
+/// Участники кружка.
+class CircleUsersSheet extends StatefulWidget {
+  const CircleUsersSheet({super.key, required this.circleId});
+
+  final String circleId;
+
+  @override
+  State<CircleUsersSheet> createState() => _CircleUsersSheetState();
+}
+
+class _CircleUsersSheetState extends State<CircleUsersSheet> {
+  List<Map<String, dynamic>> users = [];
+  bool loading = true;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await Api.circleUsers(widget.circleId, limit: 100);
+      if (!mounted) return;
+      setState(() => users = raw
+          .whereType<Map>()
+          .map((item) => asMap(item['user'] is Map ? item['user'] : item))
+          .toList());
+    } catch (e) {
+      if (mounted) setState(() => error = cleanError(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final height = MediaQuery.of(context).size.height * 0.7;
+    Widget body;
+    if (loading) {
+      body = const Center(child: NeoLoader(height: 108));
+    } else if (error != null) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(error!, style: const TextStyle(color: muted)),
+        ),
+      );
+    } else if (users.isEmpty) {
+      body = const Center(
+        child: Text('Участников пока нет.', style: TextStyle(color: muted)),
+      );
+    } else {
+      body = ListView.builder(
+        padding: const EdgeInsets.only(bottom: 20),
+        itemCount: users.length,
+        itemBuilder: (_, i) {
+          final u = users[i];
+          final nick = text(u, ['nickname']);
+          final name = text(u, ['name'], nick.isEmpty ? 'Участник' : nick);
+          return ListTile(
+            leading: avatar(name, url: avatarUrl(u)),
+            title: Text(name),
+            subtitle: nick.isEmpty
+                ? null
+                : Text('@$nick', style: const TextStyle(color: muted)),
+            onTap: nick.isEmpty
+                ? null
+                : () {
+                    Navigator.pop(context);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => PublicProfile(nickname: nick),
+                      ),
+                    );
+                  },
+          );
+        },
+      );
+    }
+    return SafeArea(
+      child: SizedBox(
+        height: height,
+        child: Column(
           children: [
-            Icon(Icons.attach_file_rounded,
-                size: 16, color: mine ? Colors.black54 : muted),
-            const SizedBox(width: 4),
-            Text('Вложение (нажмите, чтобы скопировать ссылку)',
-                style: TextStyle(
-                  fontSize: 12,
-                  color: mine ? Colors.black54 : muted,
-                )),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 8, 8),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text('Участники',
+                        style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(child: body),
           ],
         ),
       ),

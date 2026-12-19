@@ -6,6 +6,7 @@ import 'api.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'util.dart';
+import 'widgets/neo_loader.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -68,12 +69,13 @@ class _GateState extends State<Gate> {
         signed = true;
       }
     } on ApiException catch (e) {
-      // Сервер ответил ошибкой клиента — токен недействителен.
-      // Ошибки сервера (5xx) не повод разлогинивать.
-      if (e.status != null && e.status! >= 500) {
-        signed = true;
-      } else {
+      // Разлогиниваем только при явном отказе в авторизации (код 4 / 401 / 403).
+      // Ошибки сервера, 404 и прочие 4xx не повод стирать сессию.
+      if (e.isAuth) {
         await Api.logout();
+        signed = false;
+      } else {
+        signed = true;
       }
     } catch (_) {
       // Нет сети или таймаут: сессию сохраняем, ошибки покажет лента.
@@ -85,7 +87,26 @@ class _GateState extends State<Gate> {
   @override
   Widget build(BuildContext context) {
     if (checking) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              NeoLoader(height: 150),
+              SizedBox(height: 6),
+              Text(
+                'GRUSTNOGRAM NEO',
+                style: TextStyle(
+                  fontSize: 10,
+                  letterSpacing: 4,
+                  color: muted,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
     }
     return signed ? const HomeScreen() : const LoginScreen();
   }

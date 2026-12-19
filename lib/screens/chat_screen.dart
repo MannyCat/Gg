@@ -1,0 +1,1322 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../api.dart';
+import '../util.dart';
+import '../widgets/image_viewer.dart';
+import '../widgets/neo_loader.dart';
+
+/// Переписка: личный чат или сообщения кружка (msg.grustnogram.ru).
+/// Для нового личного чата circleId = 0 и передаётся recipientId.
+class ChatScreen extends StatefulWidget {
+  const ChatScreen({
+    super.key,
+    required this.circleId,
+    required this.title,
+    this.recipientId,
+  });
+
+  final Object circleId;
+  final Object? recipientId;
+  final String title;
+
+  @override
+  State<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends State<ChatScreen> {
+  final input = TextEditingController();
+  final scroll = ScrollController();
+  Timer? timer;
+
+  late Object _circleId;
+  Object? _recipientId;
+
+  List<Map<String, dynamic>> items = [];
+  List<Map<String, dynamic>> reactions = [];
+  Map<String, dynamic>? replyTo;
+  Map<String, Object?>? pendingImage;
+
+  String? myId;
+  String? error;
+  bool loading = true;
+  bool sending = false;
+  bool uploading = false;
+  bool loadingMore = false;
+  bool loadingReactions = false;
+  bool loadedOlder = false;
+  bool hasMore = false;
+  bool showStickers = false;
+  String? sendingSticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _circleId = widget.circleId;
+    _recipientId = widget.recipientId;
+    _loadMe();
+    _loadFirst();
+    // Автообновление раз в 10 секунд, пока открыт чат.
+    timer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted && !sending && !_isZero(_circleId)) {
+        _refresh(silent: true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    input.dispose();
+    scroll.dispose();
+    super.dispose();
+  }
+
+  bool _isZero(Object? v) =>
+      v == null || v == 0 || v.toString().trim() == '0' || v.toString().trim() == '';
+
+  Future<void> _loadMe() async {
+    try {
+      final u = await Api.me();
+      myId = pick(u, ['id', 'user_id'])?.toString();
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Без своего id опираемся на поле my у сообщений.
+    }
+  }
+
+  String _idOf(Map<String, dynamic> m) => text(m, ['id']);
+
+  List<Map<String, dynamic>> _normalize(List<dynamic> raw) {
+    final list = raw.whereType<Map>().map(asMap).toList();
+    final nums = list.map((m) => int.tryParse(_idOf(m))).toList();
+    if (nums.isNotEmpty && !nums.contains(null)) {
+      list.sort((a, b) =>
+          int.parse(_idOf(a)).compareTo(int.parse(_idOf(b))));
+      return list;
+    }
+    // Сервер отдаёт новые сообщения первыми — разворачиваем.
+    return list.reversed.toList();
+  }
+
+  void _sortItems() {
+    final nums = items.map((m) => int.tryParse(_idOf(m))).toList();
+    if (nums.isNotEmpty && !nums.contains(null)) {
+      items.sort(
+          (a, b) => int.parse(_idOf(a)).compareTo(int.parse(_idOf(b))));
+    }
+  }
+
+  Future<void> _loadFirst() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        error = null;
+      });
+    }
+    if (_isZero(_circleId)) {
+      if (mounted) setState(() => loading = false);
+      return;
+    }
+    try {
+      final raw = await Api.circleMessages(_circleId, limit: 50);
+      if (!mounted) return;
+      final list = _normalize(raw);
+      setState(() {
+        items = list;
+        loadedOlder = false;
+        hasMore = list.length >= 50;
+      });
+      _markRead();
+      _toBottom();
+    } catch (e) {
+      if (mounted) setState(() => error = cleanError(e));
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _refresh({bool silent = false}) async {
+    if (_isZero(_circleId)) return;
+    try {
+      final raw = await Api.circleMessages(_circleId, limit: 50);
+      if (!mounted) return;
+      final list = _normalize(raw);
+      final known = items.map(_idOf).toSet();
+      final freshIds = list.map(_idOf).toSet();
+      final hasNew = freshIds.any((id) => !known.contains(id));
+      final atBottom = !scroll.hasClients ||
+          scroll.position.pixels >= scroll.position.maxScrollExtent - 140;
+      if (!loadedOlder) {
+        if (list.length != items.length ||
+            (list.isNotEmpty &&
+                items.isNotEmpty &&
+                (_idOf(list.last) != _idOf(items.last) ||
+                    _idOf(list.first) != _idOf(items.first)))) {
+          setState(() => items = list);
+        }
+      } else if (list.isNotEmpty) {
+        final byId = <String, Map<String, dynamic>>{
+          for (final m in items) _idOf(m): m,
+        };
+        for (final m in list) {
+          byId[_idOf(m)] = m;
+        }
+        final merged = byId.values.toList();
+        setState(() {
+          items = merged;
+          _sortItems();
+        });
+      }
+      if (hasNew) {
+        _markRead();
+        if (atBottom) _toBottom();
+      }
+      if (error != null && mounted) setState(() => error = null);
+    } catch (e) {
+      if (mounted && !silent) {
+        if (items.isEmpty) setState(() => error = cleanError(e));
+      }
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (loadingMore || !hasMore || _isZero(_circleId) || items.isEmpty) return;
+    setState(() => loadingMore = true);
+    try {
+      final oldest = items.first;
+      final raw = await Api.circleMessages(
+        _circleId,
+        limit: 30,
+        lastMsgId: _idOf(oldest),
+      );
+      final list = _normalize(raw);
+      final known = items.map(_idOf).toSet();
+      final older = list.where((m) => !known.contains(_idOf(m))).toList();
+      if (!mounted) return;
+      setState(() {
+        items = [...older, ...items];
+        _sortItems();
+        loadedOlder = true;
+        if (older.isEmpty || list.length < 30) hasMore = false;
+      });
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => loadingMore = false);
+    }
+  }
+
+  Future<void> _markRead() async {
+    if (_isZero(_circleId)) return;
+    try {
+      await Api.setRead(_circleId);
+    } catch (_) {
+      // Отметка о прочтении не влияет на переписку.
+    }
+  }
+
+  void _toBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (scroll.hasClients) {
+        scroll.jumpTo(scroll.position.maxScrollExtent);
+      }
+      Future.delayed(const Duration(milliseconds: 120), () {
+        if (mounted && scroll.hasClients) {
+          scroll.jumpTo(scroll.position.maxScrollExtent);
+        }
+      });
+    });
+  }
+
+  Future<void> _loadReactions() async {
+    if (reactions.isNotEmpty || loadingReactions) return;
+    setState(() => loadingReactions = true);
+    try {
+      final raw = await Api.reactions();
+      if (mounted) {
+        setState(() => reactions =
+            raw.whereType<Map>().map(asMap).toList());
+      }
+    } catch (_) {
+      // Стикеры недоступны — не блокируем чат.
+    } finally {
+      if (mounted) setState(() => loadingReactions = false);
+    }
+  }
+
+  Future<void> _toggleStickers() async {
+    final next = !showStickers;
+    setState(() => showStickers = next);
+    if (next) await _loadReactions();
+  }
+
+  Future<void> _pickImage() async {
+    if (uploading || sending) return;
+    try {
+      final photo = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 85,
+      );
+      if (photo == null || !mounted) return;
+      setState(() => uploading = true);
+      final data = await Api.uploadMessagePhoto(photo);
+      final url = text(data, ['url']);
+      if (!mounted) return;
+      if (url.isEmpty) {
+        snack(context, 'Сервис загрузки не вернул ссылку.');
+      } else {
+        setState(() {
+          pendingImage = {
+            'type': 'img',
+            'url': url,
+            'h': data['h'],
+            'w': data['w'],
+          };
+        });
+      }
+    } catch (e) {
+      if (mounted) snack(context, 'Не удалось загрузить фото: ${cleanError(e)}');
+    } finally {
+      if (mounted) setState(() => uploading = false);
+    }
+  }
+
+  Future<void> _dispatch(
+    String body,
+    List<Map<String, Object?>> attachments, {
+    Object replyTo = 0,
+  }) async {
+    final wasNew = _isZero(_circleId);
+    final target = _circleId;
+    final recipient = _recipientId;
+    final result = await Api.sendMessage(
+      target,
+      body,
+      replyTo: replyTo,
+      recipientId: recipient,
+      attachments: attachments,
+    );
+    if (!mounted) return;
+    if (wasNew) {
+      final fresh = pick(result, ['id_circle']) ??
+          pick(asMap(result['data']), ['id_circle']);
+      if (fresh != null && !_isZero(fresh)) {
+        setState(() {
+          _circleId = fresh;
+          _recipientId = null;
+          error = null;
+        });
+      }
+    }
+    if (!_isZero(_circleId)) {
+      await _refresh(silent: true);
+      if (items.isEmpty) await _loadFirst();
+      _toBottom();
+    }
+  }
+
+  Future<void> _send() async {
+    if (sending || uploading) return;
+    final body = input.text.trim();
+    final attachments = <Map<String, Object?>>[];
+    if (pendingImage != null) attachments.add(Map<String, Object?>.from(pendingImage!));
+    if (body.isEmpty && attachments.isEmpty) return;
+    final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
+    setState(() => sending = true);
+    try {
+      await _dispatch(body, attachments, replyTo: replyTarget);
+      input.clear();
+      if (mounted) {
+        setState(() {
+          replyTo = null;
+          pendingImage = null;
+          showStickers = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => sending = false);
+    }
+  }
+
+  Future<void> _sendSticker(Map<String, dynamic> reaction) async {
+    final id = pick(reaction, ['id', 'reaction_id', 'id_reaction']);
+    if (id == null || sendingSticker != null) return;
+    setState(() => sendingSticker = '$id');
+    try {
+      await _dispatch('', [
+        {'type': 'reaction', 'id_reaction': id},
+      ]);
+      if (mounted) setState(() => showStickers = false);
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => sendingSticker = null);
+    }
+  }
+
+  // ---------- разбор сообщений ----------
+
+  bool _isMine(Map<String, dynamic> m) {
+    if (truthy(m['my'])) return true;
+    final uid = pick(m, ['user_id']) ??
+        pick(asMap(m['user']), ['id', 'user_id']) ??
+        pick(asMap(m['author']), ['id', 'user_id']);
+    return myId != null && uid != null && uid.toString() == myId;
+  }
+
+  String _author(Map<String, dynamic> m) {
+    final a = m['author'];
+    if (a is String && a.isNotEmpty) return a;
+    final am = asMap(a);
+    final direct = text(am, ['name', 'nickname']);
+    if (direct.isNotEmpty) return direct;
+    final user = asMap(m['user']);
+    return text(user, ['name', 'nickname'], text(m, ['nickname', 'name']));
+  }
+
+  String _authorNick(Map<String, dynamic> m) {
+    final a = asMap(m['author']);
+    final fromAuthor = pick(a, ['nickname']);
+    if (fromAuthor != null) return fromAuthor.toString();
+    final user = asMap(m['user']);
+    final fromUser = pick(user, ['nickname']);
+    if (fromUser != null) return fromUser.toString();
+    return text(m, ['nickname']);
+  }
+
+  Map<String, dynamic>? _replyOf(Map<String, dynamic> m) {
+    final rid = text(m, ['reply_to']);
+    if (rid.isNotEmpty && rid != '0') {
+      for (final x in items) {
+        if (_idOf(x) == rid) return x;
+      }
+    }
+    final inline = asMap(m['reply_msg']);
+    if (inline.isNotEmpty &&
+        (text(inline, ['message', 'text']).isNotEmpty ||
+            text(inline, ['id']).isNotEmpty)) {
+      return inline;
+    }
+    return null;
+  }
+
+  void _openAuthor(Map<String, dynamic> m) {
+    // Автор показывается в пузыре; переход в профиль доступен из меню.
+    final nick = _authorNick(m);
+    if (nick.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: '@$nick'));
+    snack(context, 'Никнейм @$nick скопирован.');
+  }
+
+  // ---------- действия с сообщениями ----------
+
+  Future<void> _showMessageMenu(Map<String, dynamic> m) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    final mine = _isMine(m);
+    final canDelete = truthy(m['canDelete']) || mine;
+    final canEdit = truthy(m['canEdit']) ||
+        (mine && text(m, ['message', 'text']).isNotEmpty);
+    final body = text(m, ['message', 'text']);
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: panel,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.reply_rounded),
+              title: const Text('Ответить'),
+              onTap: () => Navigator.pop(ctx, 'reply'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.emoji_emotions_outlined),
+              title: const Text('Реакция'),
+              onTap: () => Navigator.pop(ctx, 'react'),
+            ),
+            if (body.isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Копировать текст'),
+                onTap: () => Navigator.pop(ctx, 'copy'),
+              ),
+            if (canEdit)
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Редактировать'),
+                onTap: () => Navigator.pop(ctx, 'edit'),
+              ),
+            if (!mine)
+              ListTile(
+                leading: const Icon(Icons.flag_outlined),
+                title: const Text('Пожаловаться'),
+                onTap: () => Navigator.pop(ctx, 'complain'),
+              ),
+            if (canDelete)
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Удалить'),
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'reply':
+        setState(() => replyTo = m);
+      case 'react':
+        await _pickReactionForMessage(m);
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: body));
+        if (mounted) snack(context, 'Текст скопирован.');
+      case 'edit':
+        await _editMessage(m);
+      case 'complain':
+        await _complainMessage(m);
+      case 'delete':
+        await _deleteMessage(m);
+    }
+  }
+
+  Future<void> _editMessage(Map<String, dynamic> m) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    final controller =
+        TextEditingController(text: text(m, ['message', 'text']));
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Редактировать сообщение'),
+        content: TextField(
+          controller: controller,
+          maxLines: 5,
+          minLines: 1,
+          maxLength: 2000,
+          decoration: dec('Сообщение'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || value.isEmpty || !mounted) return;
+    try {
+      await Api.editMessage(id, value);
+      if (!mounted) return;
+      setState(() {
+        m['message'] = value;
+        m['edited'] = 1;
+      });
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    }
+  }
+
+  Future<void> _deleteMessage(Map<String, dynamic> m) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: panel,
+        title: const Text('Удалить сообщение?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await Api.deleteMessage(id);
+      if (mounted) {
+        setState(() => items.removeWhere((x) => _idOf(x) == id));
+      }
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    }
+  }
+
+  Future<void> _complainMessage(Map<String, dynamic> m) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    final type = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: panel,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('Пожаловаться на сообщение',
+                  style: TextStyle(fontWeight: FontWeight.w800)),
+            ),
+            ListTile(
+              title: const Text('Спам или реклама'),
+              onTap: () => Navigator.pop(ctx, 1),
+            ),
+            ListTile(
+              title: const Text('Оскорбление или травля'),
+              onTap: () => Navigator.pop(ctx, 2),
+            ),
+            ListTile(
+              title: const Text('Запрещённый контент'),
+              onTap: () => Navigator.pop(ctx, 3),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (type == null || !mounted) return;
+    try {
+      await Api.complaintMessage(id, type: type);
+      if (mounted) snack(context, 'Жалоба отправлена.');
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    }
+  }
+
+  String _reactionIdOf(dynamic raw) {
+    final r = asMap(raw);
+    return text(r, ['id_reaction', 'reaction_id', 'id']);
+  }
+
+  String _reactionUrlById(String id) {
+    if (id.isEmpty) return '';
+    for (final r in reactions) {
+      if (text(r, ['id', 'reaction_id']) == id) return text(r, ['url']);
+    }
+    return '';
+  }
+
+  List<Map<String, dynamic>> _reactionsOn(Map<String, dynamic> m) {
+    final raw = m['reactions'];
+    if (raw is! List) return [];
+    final out = <Map<String, dynamic>>[];
+    for (final item in raw.whereType<Map>()) {
+      final r = asMap(item);
+      final rid = _reactionIdOf(r);
+      final url = text(r, ['url']);
+      final resolved = url.isNotEmpty ? url : _reactionUrlById(rid);
+      if (resolved.isEmpty && rid.isEmpty) continue;
+      out.add({
+        'id': rid,
+        'url': resolved,
+        'my': truthy(r['my']),
+        'count': r['count'],
+      });
+    }
+    return out;
+  }
+
+  bool _hasMyReaction(Map<String, dynamic> m) =>
+      _reactionsOn(m).any((r) => truthy(r['my']));
+
+  Future<void> _pickReactionForMessage(Map<String, dynamic> m) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    await _loadReactions();
+    if (!mounted) return;
+    final hasMine = _hasMyReaction(m);
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: panel,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Реакция',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+              const SizedBox(height: 10),
+              if (reactions.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text('Список реакций недоступен.',
+                      style: TextStyle(color: muted)),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: reactions.map((r) {
+                    final rid = text(r, ['id', 'reaction_id']);
+                    final url = text(r, ['url']);
+                    return InkWell(
+                      onTap: () => Navigator.pop(ctx, rid),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Container(
+                        width: 54,
+                        height: 54,
+                        padding: const EdgeInsets.all(5),
+                        decoration: BoxDecoration(
+                          color: soft,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: url.isEmpty
+                            ? const Icon(Icons.emoji_emotions_outlined,
+                                color: muted)
+                            : Image.network(
+                                url,
+                                fit: BoxFit.contain,
+                                errorBuilder: (_, __, ___) => const Icon(
+                                    Icons.broken_image_outlined,
+                                    color: muted),
+                              ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+              if (hasMine)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.pop(ctx, '__clear__'),
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    label: const Text('Убрать мою реакцию'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (selected == null || !mounted) return;
+    try {
+      if (selected == '__clear__') {
+        await Api.clearReaction(id);
+      } else {
+        await Api.sendReaction(id, selected);
+      }
+      await _refresh(silent: true);
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    }
+  }
+
+  Future<void> _toggleBadgeReaction(Map<String, dynamic> m, Map reaction) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    final rid = text(reaction, ['id']);
+    if (rid.isEmpty) return;
+    try {
+      if (truthy(reaction['my'])) {
+        await Api.clearReaction(id);
+      } else {
+        await Api.sendReaction(id, rid);
+      }
+      await _refresh(silent: true);
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    }
+  }
+
+  // ---------- интерфейс ----------
+
+  @override
+  Widget build(BuildContext context) {
+    Widget body;
+    if (loading && items.isEmpty) {
+      body = const Center(child: NeoLoader(height: 108));
+    } else if (error != null && items.isEmpty) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(error!, textAlign: TextAlign.center,
+                  style: const TextStyle(color: muted)),
+              const SizedBox(height: 10),
+              OutlinedButton(
+                onPressed: _loadFirst,
+                child: const Text('Повторить'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else if (items.isEmpty) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _isZero(_circleId)
+                ? 'Напишите первое сообщение.'
+                : 'Сообщений пока нет.',
+            style: const TextStyle(color: muted),
+          ),
+        ),
+      );
+    } else {
+      body = RefreshIndicator(
+        onRefresh: () => _refresh(),
+        child: ListView.builder(
+          controller: scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+          itemCount: items.length + 1,
+          itemBuilder: (_, index) {
+            if (index == 0) {
+              if (!hasMore) return const SizedBox(height: 4);
+              return Center(
+                child: TextButton(
+                  onPressed: loadingMore ? null : _loadMore,
+                  child: Text(loadingMore
+                      ? 'Загружаем историю…'
+                      : 'Загрузить ещё сообщения'),
+                ),
+              );
+            }
+            final m = items[index - 1];
+            final t = parseTime(m['created_at']);
+            final prev = index > 1
+                ? parseTime(items[index - 2]['created_at'])
+                : null;
+            return Column(
+              children: [
+                if (t != null && (prev == null || !sameDay(t, prev)))
+                  _dayChip(t),
+                _bubble(m, t),
+              ],
+            );
+          },
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            onPressed: () => _refresh(),
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          Expanded(child: body),
+          _composer(),
+        ],
+      ),
+    );
+  }
+
+  Widget _dayChip(DateTime d) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          decoration: BoxDecoration(
+            color: panel,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(dayLabel(d),
+              style: const TextStyle(color: muted, fontSize: 11)),
+        ),
+      );
+
+  Widget _bubble(Map<String, dynamic> m, DateTime? when) {
+    final message = text(m, ['message', 'text']);
+    if (truthy(m['system'])) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+        child: Center(
+          child: Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: muted, fontSize: 11),
+          ),
+        ),
+      );
+    }
+    final mine = _isMine(m);
+    final author = _author(m);
+    final nick = _authorNick(m);
+    final reply = _replyOf(m);
+    final attachments = attachmentMaps(m['attachments']);
+    final reactionsOn = _reactionsOn(m);
+    final fg = mine ? Colors.black : Colors.white;
+    final subtle = mine ? Colors.black54 : Colors.white38;
+
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: GestureDetector(
+        onLongPress: () => _showMessageMenu(m),
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.of(context).size.width * 0.82,
+          ),
+          decoration: BoxDecoration(
+            color: mine ? Colors.white : panel,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (!mine && (author.isNotEmpty || nick.isNotEmpty))
+                GestureDetector(
+                  onTap: () => _openAuthor(m),
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Text(
+                      author.isNotEmpty
+                          ? (nick.isEmpty ? author : '$author · @$nick')
+                          : '@$nick',
+                      style: const TextStyle(
+                        color: Colors.lightBlueAccent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              if (reply != null) _quote(reply, mine),
+              ...attachments.map((a) => _attachment(a, mine)),
+              if (message.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    message,
+                    style: TextStyle(color: fg, height: 1.35),
+                  ),
+                ),
+              if (reactionsOn.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    children: reactionsOn
+                        .map((r) => _reactionBadge(m, r, mine))
+                        .toList(),
+                  ),
+                ),
+              if (when != null || truthy(m['edited']))
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Text(
+                      [
+                        if (when != null) hhmm(when),
+                        if (truthy(m['edited'])) 'изменено',
+                      ].join(' · '),
+                      style: TextStyle(color: subtle, fontSize: 10),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _reactionBadge(
+      Map<String, dynamic> m, Map<String, dynamic> reaction, bool mine) {
+    final url = text(reaction, ['url']);
+    final count = int.tryParse(text(reaction, ['count'])) ?? 1;
+    final my = truthy(reaction['my']);
+    final bg = mine
+        ? (my ? Colors.black26 : Colors.black12)
+        : (my ? Colors.white24 : Colors.white10);
+    return InkWell(
+      onTap: () => _toggleBadgeReaction(m, reaction),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (url.isNotEmpty)
+              Image.network(
+                url,
+                width: 18,
+                height: 18,
+                errorBuilder: (_, __, ___) => Icon(
+                  Icons.emoji_emotions_outlined,
+                  size: 16,
+                  color: mine ? Colors.black54 : muted,
+                ),
+              ),
+            if (count > 1)
+              Padding(
+                padding: const EdgeInsets.only(left: 3),
+                child: Text(
+                  '$count',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: mine ? Colors.black54 : muted,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _quote(Map<String, dynamic> r, bool mine) {
+    final who = _author(r);
+    final nick = _authorNick(r);
+    final body = text(r, ['message', 'text']);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.only(left: 8),
+      decoration: BoxDecoration(
+        border: Border(
+          left: BorderSide(color: mine ? Colors.black45 : muted, width: 2),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (who.isNotEmpty || nick.isNotEmpty)
+            Text(
+              nick.isEmpty ? who : '@$nick',
+              style: TextStyle(
+                color: mine ? Colors.black87 : Colors.lightBlueAccent,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          Text(
+            body.isEmpty ? 'Вложение' : body,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: mine ? Colors.black54 : Colors.white60,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _attachment(Map<String, dynamic> a, bool mine) {
+    final type = text(a, ['type']).toLowerCase();
+    if (type == 'reaction') {
+      final rid = _reactionIdOf(a);
+      final url = text(a, ['url']).isNotEmpty
+          ? text(a, ['url'])
+          : _reactionUrlById(rid);
+      if (url.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 2),
+        child: Image.network(
+          url,
+          width: 54,
+          height: 54,
+          fit: BoxFit.contain,
+          errorBuilder: (_, __, ___) => Icon(
+            Icons.emoji_emotions_outlined,
+            color: mine ? Colors.black54 : muted,
+          ),
+        ),
+      );
+    }
+    final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']);
+    if (url != null && (type == 'img' || type.isEmpty || looksLikeImage(url))) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: GestureDetector(
+          onTap: () => ImageViewer.open(context, url),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.network(
+              url,
+              width: 230,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => Container(
+                width: 180,
+                height: 100,
+                color: const Color(0xFF202020),
+                child: const Center(
+                  child: Icon(Icons.broken_image_outlined, color: muted),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    final label = type == 'post'
+        ? 'Публикация'
+        : type == 'secret'
+            ? 'Секрет'
+            : type == 'audio'
+                ? 'Аудио'
+                : 'Вложение';
+    final target = url ?? text(a, ['url', 'link', 'text']);
+    return InkWell(
+      onTap: target.isEmpty
+          ? null
+          : () async {
+              await Clipboard.setData(ClipboardData(text: target));
+              if (mounted) snack(context, 'Ссылка на вложение скопирована.');
+            },
+      child: Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              type == 'post'
+                  ? Icons.article_outlined
+                  : type == 'secret'
+                      ? Icons.lock_outline
+                      : Icons.attach_file_rounded,
+              size: 17,
+              color: mine ? Colors.black54 : muted,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              target.isEmpty ? label : '$label · нажмите, чтобы скопировать ссылку',
+              style: TextStyle(
+                fontSize: 12,
+                color: mine ? Colors.black54 : muted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _composer() {
+    final reply = replyTo;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          8,
+          6,
+          4,
+          MediaQuery.of(context).viewInsets.bottom + 6,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (reply != null) _replyBanner(reply),
+            if (pendingImage != null) _pendingImageBanner(),
+            if (showStickers) _stickerBar(),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  onPressed: uploading || sending ? null : _pickImage,
+                  icon: uploading
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.image_outlined),
+                ),
+                IconButton(
+                  onPressed: _toggleStickers,
+                  icon: Icon(
+                    showStickers
+                        ? Icons.keyboard_alt_outlined
+                        : Icons.emoji_emotions_outlined,
+                  ),
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: input,
+                    minLines: 1,
+                    maxLines: 4,
+                    decoration: dec('Сообщение…'),
+                    onSubmitted: (_) => sending ? null : _send(),
+                  ),
+                ),
+                IconButton(
+                  onPressed: sending || uploading ? null : _send,
+                  icon: sending
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.send_rounded),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _replyBanner(Map<String, dynamic> r) {
+    final nick = _authorNick(r);
+    final body = text(r, ['message', 'text']);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 6, right: 6),
+      child: Row(
+        children: [
+          const Icon(Icons.reply_rounded, size: 18, color: muted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${nick.isEmpty ? _author(r) : '@$nick'}: '
+              '${body.isEmpty ? 'вложение' : body}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => replyTo = null),
+            icon: const Icon(Icons.close, size: 18, color: muted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pendingImageBanner() {
+    final url = text(pendingImage ?? <String, dynamic>{}, ['url']);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 8),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: url.isEmpty
+                ? const SizedBox(width: 52, height: 52)
+                : Image.network(
+                    url,
+                    width: 52,
+                    height: 52,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox(
+                      width: 52,
+                      height: 52,
+                      child: Icon(Icons.broken_image_outlined, color: muted),
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text('Фото прикреплено',
+                style: TextStyle(color: muted, fontSize: 12)),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => pendingImage = null),
+            icon: const Icon(Icons.close, size: 18, color: muted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _stickerBar() {
+    if (loadingReactions && reactions.isEmpty) {
+      return const SizedBox(
+        height: 64,
+        child: Center(
+          child: SizedBox(
+            width: 20,
+            height: 20,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    if (reactions.isEmpty) {
+      return const SizedBox(
+        height: 44,
+        child: Center(
+          child: Text('Стикеры недоступны',
+              style: TextStyle(color: muted, fontSize: 12)),
+        ),
+      );
+    }
+    return SizedBox(
+      height: 74,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        itemCount: reactions.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (_, i) {
+          final r = reactions[i];
+          final id = text(r, ['id', 'reaction_id']);
+          final url = text(r, ['url']);
+          final busy = sendingSticker == id;
+          return InkWell(
+            onTap: busy || sendingSticker != null
+                ? null
+                : () => _sendSticker(r),
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              width: 60,
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: soft,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: busy
+                  ? const Center(
+                      child: SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : Image.network(
+                      url,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const Icon(
+                        Icons.emoji_emotions_outlined,
+                        color: muted,
+                      ),
+                    ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

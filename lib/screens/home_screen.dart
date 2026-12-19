@@ -1,16 +1,23 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
-import 'dart:io';
 
 import '../api.dart';
+import '../app_info.dart';
+import '../updates.dart';
 import '../util.dart';
+import '../widgets/neo_loader.dart';
 import '../widgets/post_card.dart';
+import '../widgets/update_ui.dart';
 import 'circles_screen.dart';
 import 'edit_profile_screen.dart';
 import 'login_screen.dart';
+import 'posts_list_screen.dart';
 import 'profile_screen.dart';
 import 'search_screen.dart';
+import 'secrets_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -21,53 +28,210 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   static const pageSize = 20;
+  static const feedTabs = <MapEntry<String, String>>[
+    MapEntry('warm', 'Тёплое'),
+    MapEntry('new', 'Новое'),
+    MapEntry('own', 'Моё'),
+    MapEntry('hell', 'Неизведанное'),
+    MapEntry('grustober', 'Грустябрь'),
+  ];
 
   int tab = 0;
-  int limit = pageSize;
+  String feedTab = 'warm';
+
   Map<String, dynamic>? me;
-  List<dynamic> posts = [];
-  List<dynamic> events = [];
-  bool loading = true;
+  String? meError;
+  bool loadingMe = true;
+
+  List<Map<String, dynamic>> posts = [];
+  Object? cursor;
+  bool loadingFeed = true;
+  bool loadingMore = false;
+  bool hasMore = false;
   String? feedError;
 
-  String? get myId => me == null ? null : pick(me!, ['id', 'user_id'])?.toString();
+  static const profilePageSize = 12;
+  final List<Map<String, dynamic>> profilePosts = [];
+  bool loadingProfilePosts = false;
+  bool loadingMoreProfilePosts = false;
+  bool hasMoreProfilePosts = false;
+  String? profilePostsError;
+  int _profilePostsSeq = 0;
+
+  List<Map<String, dynamic>> events = [];
+  bool loadingEvents = false;
+
+  final secretsKey = GlobalKey<SecretsTabState>();
+
+  NeoRelease? availableUpdate;
+  bool _updateDismissed = false;
+  bool _updatePromptShown = false;
+  bool _checkingUpdates = false;
+
+  String? get myId =>
+      me == null ? null : pick(me!, ['id', 'user_id'])?.toString();
 
   @override
   void initState() {
     super.initState();
-    refresh();
+    _refreshFeed();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _checkUpdates(silent: true);
+    });
   }
 
-  /// Профиль, лента и уведомления грузятся независимо: сбой одного
-  /// маршрута не ломает остальные.
-  Future<void> refresh({bool keepLimit = false}) async {
-    if (!keepLimit) limit = pageSize;
-    setState(() {
-      loading = true;
-      feedError = null;
-    });
+  void _push(Widget page) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+  // ---------- загрузка данных ----------
+
+  Future<void> _loadMe() async {
+    if (mounted) setState(() => meError = null);
     try {
       final u = await Api.me();
       if (mounted) setState(() => me = u);
+      await _loadProfilePosts(reset: true);
+    } on ApiException catch (e) {
+      if (e.isAuth) {
+        await _logout();
+        return;
+      }
+      if (mounted) setState(() => meError = cleanError(e));
     } catch (e) {
+      if (mounted) setState(() => meError = cleanError(e));
+    } finally {
+      if (mounted) setState(() => loadingMe = false);
+    }
+  }
+
+  Future<void> _loadFeed({bool reset = false}) async {
+    if (reset) {
+      if (mounted) {
+        setState(() {
+          loadingFeed = true;
+          feedError = null;
+        });
+      }
+    } else {
+      if (loadingMore || !hasMore) return;
+      setState(() => loadingMore = true);
+    }
+    try {
+      final raw = await Api.feed(
+        limit: pageSize,
+        tab: feedTab,
+        offsetPostId: reset ? null : cursor,
+      );
+      final list = raw.whereType<Map>().map(asMap).toList();
+      if (!mounted) return;
+      setState(() {
+        if (reset) {
+          posts = [];
+          cursor = null;
+        }
+        final known = posts.map(postId).toSet();
+        final fresh = list.where((p) => !known.contains(postId(p))).toList();
+        posts.addAll(fresh);
+        hasMore = list.length >= pageSize && fresh.isNotEmpty;
+        if (list.isNotEmpty) cursor = postId(list.last);
+      });
+    } on ApiException catch (e) {
+      if (e.isAuth) {
+        await _logout();
+        return;
+      }
+      if (mounted) setState(() => feedError = cleanError(e));
+    } catch (e) {
+      if (mounted) setState(() => feedError = cleanError(e));
+    } finally {
+      if (mounted) {
+        setState(() {
+          loadingFeed = false;
+          loadingMore = false;
+        });
+      }
+    }
+  }
+
+  /// Свои публикации для вкладки «Профиль»: GET /posts?id_user=...
+  Future<void> _loadProfilePosts({bool reset = false}) async {
+    final id = myId;
+    if (id == null) return;
+    if (!reset && (loadingMoreProfilePosts || !hasMoreProfilePosts)) return;
+    final seq = ++_profilePostsSeq;
+    if (mounted) {
+      setState(() {
+        if (reset) {
+          loadingProfilePosts = true;
+          loadingMoreProfilePosts = false;
+          profilePostsError = null;
+        } else {
+          loadingMoreProfilePosts = true;
+        }
+      });
+    }
+    try {
+      final raw = await Api.userPosts(
+        id,
+        limit: profilePageSize,
+        offset: reset ? 0 : profilePosts.length,
+      );
+      final list = raw.whereType<Map>().map(asMap).toList();
+      if (!mounted || seq != _profilePostsSeq) return;
+      setState(() {
+        if (reset) {
+          profilePosts.clear();
+          hasMoreProfilePosts = false;
+        }
+        final known = profilePosts.map(postId).toSet();
+        final fresh = list.where((p) => !known.contains(postId(p))).toList();
+        profilePosts.addAll(fresh);
+        hasMoreProfilePosts =
+            list.length >= profilePageSize && fresh.isNotEmpty;
+      });
+    } catch (e) {
+      if (!mounted || seq != _profilePostsSeq) return;
       if (e is ApiException && e.isAuth) {
         await _logout();
         return;
       }
+      if (reset) {
+        setState(() => profilePostsError = cleanError(e));
+      } else {
+        snack(context, cleanError(e));
+      }
+    } finally {
+      if (mounted && seq == _profilePostsSeq) {
+        setState(() {
+          loadingProfilePosts = false;
+          loadingMoreProfilePosts = false;
+        });
+      }
     }
+  }
+
+  Future<void> _loadEvents() async {
+    if (mounted) setState(() => loadingEvents = true);
     try {
-      final f = await Api.feed(limit: limit);
-      if (mounted) setState(() => posts = f);
-    } catch (e) {
-      if (mounted) setState(() => feedError = cleanError(e));
-    }
-    try {
-      final n = await Api.notifications();
-      if (mounted) setState(() => events = n);
+      final raw = await Api.notifications(limit: 50);
+      if (!mounted) return;
+      setState(() => events = raw.whereType<Map>().map(asMap).toList());
+    } on ApiException catch (e) {
+      if (e.isAuth) await _logout();
+      // Ошибку уведомлений не показываем поверх ленты — не критично.
     } catch (_) {
-      // Уведомления вторичны — молча оставляем прежний список.
+      // Нет сети — события просто останутся прежними.
+    } finally {
+      if (mounted) setState(() => loadingEvents = false);
     }
-    if (mounted) setState(() => loading = false);
+  }
+
+  Future<void> _refreshFeed() async {
+    await Future.wait([
+      _loadMe(),
+      _loadFeed(reset: true),
+      _loadEvents(),
+    ]);
   }
 
   Future<void> _logout() async {
@@ -80,70 +244,221 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _push(Widget page) =>
-      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+  void _selectFeedTab(String value) {
+    if (feedTab == value) return;
+    setState(() => feedTab = value);
+    _loadFeed(reset: true);
+  }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          title: Text(
-            'neo.',
-            style: GoogleFonts.manrope(
-              fontWeight: FontWeight.w900,
-              fontSize: 29,
-              letterSpacing: -2.5,
+  // ---------- обновления ----------
+
+  /// Проверка обновлений через GitHub Releases.
+  /// [silent] — фоновая проверка при запуске: без диалогов об ошибках
+  /// и без сообщения «обновлений нет».
+  Future<void> _checkUpdates({required bool silent}) async {
+    if (_checkingUpdates) return;
+    if (!UpdateService.configured) {
+      if (!silent && mounted) {
+        snack(context, 'Проверка обновлений не настроена в этой сборке.');
+      }
+      return;
+    }
+    setState(() => _checkingUpdates = true);
+    try {
+      final release = await UpdateService.fetchLatest();
+      if (!mounted) return;
+      if (UpdateService.isNewer(release.version, neoVersion)) {
+        setState(() {
+          availableUpdate = release;
+          _updateDismissed = false;
+        });
+        if (!silent || !_updatePromptShown) {
+          _updatePromptShown = true;
+          showUpdateDialog(context, release: release);
+        }
+      } else if (!silent) {
+        showUpToDateDialog(context, release);
+      }
+    } on UpdateException catch (e) {
+      if (!silent && mounted) showUpdateErrorDialog(context, e.message);
+    } catch (_) {
+      if (!silent && mounted) {
+        showUpdateErrorDialog(
+          context,
+          'Не удалось проверить обновления. Попробуйте позже.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checkingUpdates = false);
+    }
+  }
+
+  Widget _updateBanner(NeoRelease release) => Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            colors: [Color(0xFF15171E), Color(0xFF101116)],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: const Color(0xFF27E8FF).withValues(alpha: 0.35),
+          ),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: () => showUpdateDialog(context, release: release),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+              child: Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(
+                      Icons.system_update_rounded,
+                      color: Color(0xFF27E8FF),
+                      size: 20,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Доступно обновление ${release.version}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Нажмите, чтобы скачать новую версию',
+                          style: TextStyle(color: muted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Скрыть',
+                    onPressed: () => setState(() => _updateDismissed = true),
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      size: 18,
+                      color: muted,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          actions: [
-            IconButton(
-              onPressed: () => _push(const SearchScreen()),
-              icon: const Icon(Icons.search_rounded),
-            ),
-            IconButton(
-              onPressed: refresh,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-            PopupMenuButton<String>(
-              onSelected: (v) {
-                if (v == 'logout') _logout();
-                if (v == 'about') {
-                  showAboutDialog(
-                    context: context,
-                    applicationName: 'Grustnogram Neo',
-                    applicationVersion: '0.6.0',
-                    children: const [
-                      Text('Неофициальный независимый клиент Grustnogram.'),
-                    ],
-                  );
-                }
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'about', child: Text('О приложении')),
-                PopupMenuItem(value: 'logout', child: Text('Выйти')),
-              ],
-            ),
+        ),
+      );
+
+  // ---------- каркас ----------
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(
+          'neo.',
+          style: GoogleFonts.manrope(
+            fontWeight: FontWeight.w900,
+            fontSize: 29,
+            letterSpacing: -2.5,
+          ),
+        ),
+        actions: [
+          IconButton(
+            onPressed: () => _push(const SearchScreen()),
+            icon: const Icon(Icons.search_rounded),
+          ),
+          IconButton(
+            onPressed: _refreshCurrent,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'logout') _logout();
+              if (v == 'updates') _checkUpdates(silent: false);
+              if (v == 'about') {
+                showAboutDialog(
+                  context: context,
+                  applicationName: 'Grustnogram Neo',
+                  applicationVersion: neoVersion,
+                  children: const [
+                    Text('Неофициальный премиальный клиент Грустнограма.'),
+                  ],
+                );
+              }
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'updates',
+                child: Text('Проверить обновления'),
+              ),
+              PopupMenuItem(value: 'about', child: Text('О приложении')),
+              PopupMenuItem(value: 'logout', child: Text('Выйти')),
+            ],
+          ),
+        ],
+      ),
+      body: IndexedStack(
+          index: tab,
+          children: [
+            _feed(),
+            SecretsTab(key: secretsKey, myId: myId),
+            _events(),
+            const CirclesTab(),
+            _profile(),
           ],
         ),
-        body: IndexedStack(
-          index: tab,
-          children: [_feed(), _events(), const CirclesTab(), _profile()],
-        ),
-        floatingActionButton: FloatingActionButton(
-          onPressed: _compose,
-          backgroundColor: Colors.white,
-          foregroundColor: Colors.black,
-          child: const Icon(Icons.add_rounded),
-        ),
+        floatingActionButton: tab == 0
+            ? FloatingActionButton(
+                onPressed: _composePost,
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black,
+                child: const Icon(Icons.add_rounded),
+              )
+            : tab == 1
+                ? FloatingActionButton(
+                    onPressed: _composeSecret,
+                    backgroundColor: Colors.white,
+                    foregroundColor: Colors.black,
+                    child: const Icon(Icons.lock_outline_rounded),
+                  )
+                : null,
         bottomNavigationBar: NavigationBar(
           backgroundColor: const Color(0xFF111111),
           indicatorColor: Colors.white12,
           selectedIndex: tab,
-          onDestinationSelected: (v) => setState(() => tab = v),
+          onDestinationSelected: (v) {
+            setState(() => tab = v);
+            if (v == 1) secretsKey.currentState?.reload();
+            if (v == 2) _loadEvents();
+            if (v == 4 && profilePosts.isEmpty && !loadingProfilePosts) {
+              _loadProfilePosts(reset: true);
+            }
+          },
           destinations: const [
             NavigationDestination(
               icon: Icon(Icons.dynamic_feed_outlined),
               selectedIcon: Icon(Icons.dynamic_feed),
               label: 'Лента',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.lock_outline),
+              selectedIcon: Icon(Icons.lock),
+              label: 'Секреты',
             ),
             NavigationDestination(
               icon: Icon(Icons.notifications_none),
@@ -163,56 +478,114 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
       );
+  }
+
+  Future<void> _refreshCurrent() async {
+    if (tab == 0 || tab == 4) {
+      await _refreshFeed();
+    } else if (tab == 1) {
+      await secretsKey.currentState?.reload();
+    } else if (tab == 2) {
+      await _loadEvents();
+    } else {
+      setState(() {});
+    }
+  }
 
   // ---------- лента ----------
 
   Widget _feed() => RefreshIndicator(
-        onRefresh: refresh,
+        onRefresh: _refreshFeed,
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 100),
           children: [
-            const Text('Место, где можно быть собой.',
-                style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 5),
-            const Text('Без лишнего шума.', style: TextStyle(color: muted)),
-            const SizedBox(height: 22),
-            if (loading && posts.isEmpty)
-              const Center(
-                child: Padding(
-                  padding: EdgeInsets.all(30),
-                  child: CircularProgressIndicator(),
-                ),
+            const Text(
+              'Лента',
+              style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Тише. Честнее. Ближе.',
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 38,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: feedTabs
+                    .map((entry) => Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(entry.value),
+                            selected: feedTab == entry.key,
+                            onSelected: (_) => _selectFeedTab(entry.key),
+                          ),
+                        ))
+                    .toList(),
               ),
-            if (feedError != null)
-              _errorCard('Лента не загрузилась', feedError!, refresh),
-            if (!loading && feedError == null && posts.isEmpty)
+            ),
+            const SizedBox(height: 16),
+            if (availableUpdate != null && !_updateDismissed)
+              _updateBanner(availableUpdate!),
+            if (loadingFeed && posts.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(30),
-                child: Text('Пока здесь тихо.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: muted)),
+                child: Center(child: NeoLoader(height: 96)),
               ),
-            ...posts.whereType<Map>().map((raw) {
-              final p = Map<String, dynamic>.from(raw);
+            if (feedError != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 16),
+                padding: const EdgeInsets.all(17),
+                decoration: BoxDecoration(
+                  color: panel,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Icon(Icons.info_outline, color: muted),
+                    const SizedBox(height: 10),
+                    const Text('Лента не загрузилась',
+                        style: TextStyle(fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 7),
+                    Text(feedError!,
+                        style: const TextStyle(color: muted, fontSize: 12)),
+                    TextButton(
+                      onPressed: () => _loadFeed(reset: true),
+                      child: const Text('Повторить'),
+                    ),
+                  ],
+                ),
+              ),
+            if (!loadingFeed && feedError == null && posts.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(30),
+                child: Text(
+                  'Здесь пока тихо.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: muted),
+                ),
+              ),
+            ...posts.map((p) {
               final id = postId(p);
               return PostCard(
-                key: ValueKey(id.isEmpty ? p.hashCode : id),
+                key: ValueKey('feed-$feedTab-$id-${posts.indexOf(p)}'),
                 post: p,
                 myId: myId,
-                onDeleted: () => setState(() => posts.removeWhere(
-                    (x) => x is Map && postId(x) == id)),
+                onDeleted: () {
+                  if (mounted) {
+                    setState(() => posts.removeWhere((x) => postId(x) == id));
+                  }
+                },
               );
             }),
-            if (posts.length >= limit && feedError == null)
+            if (hasMore && feedError == null)
               Center(
                 child: TextButton(
-                  onPressed: loading
-                      ? null
-                      : () {
-                          limit += pageSize;
-                          refresh(keepLimit: true);
-                        },
-                  child: const Text('Показать ещё'),
+                  onPressed: loadingMore ? null : () => _loadFeed(),
+                  child: Text(loadingMore ? 'Загружаем…' : 'Показать ещё'),
                 ),
               ),
           ],
@@ -222,60 +595,69 @@ class _HomeScreenState extends State<HomeScreen> {
   // ---------- события ----------
 
   Widget _events() => RefreshIndicator(
-        onRefresh: refresh,
+        onRefresh: _loadEvents,
         child: ListView(
-          padding: const EdgeInsets.all(18),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 100),
           children: [
-            const Text('События',
-                style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 18),
-            if (events.isEmpty)
+            const Text(
+              'События',
+              style: TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 16),
+            if (loadingEvents && events.isEmpty)
               const Padding(
-                padding: EdgeInsets.all(28),
-                child: Text('Пока никаких новостей.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: muted)),
-              ),
-            ...events.map(_eventTile),
+                padding: EdgeInsets.all(30),
+                child: Center(child: NeoLoader(height: 96)),
+              )
+            else if (events.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(30),
+                child: Text(
+                  'Событий пока нет. Здесь появятся подписки, лайки и ответы.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: muted),
+                ),
+              )
+            else
+              ...events.map(_eventTile),
           ],
         ),
       );
 
-  Widget _eventTile(dynamic raw) {
-    final item = asMap(raw);
+  Widget _eventTile(Map<String, dynamic> item) {
     final d = asMap(item['data']);
-    final type = text(item, ['type']);
-    final nick = text(d, ['nickname'], 'Кто-то');
-    final follow = type == 'follow';
-    final label = follow
-        ? '$nick теперь подписан на тебя'
-        : type == 'like'
-            ? '$nick разбил сердечко твоей публикации'
-            : 'Новое событие от $nick';
-    final unread = text(d, ['read'], '1') == '0';
+    final readRaw = item['read'];
+    final unread = readRaw != null && !truthy(readRaw);
+    final nick = text(d, ['nickname'], text(item, ['nickname']));
+    final postUrl = text(d, ['url']);
+    final when = timeAgo(item['created_at'] ?? item['created']);
+    final label = eventLabel(item);
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
         color: panel,
         borderRadius: BorderRadius.circular(16),
       ),
-      child: InkWell(
-        onTap: d['nickname'] == null
-            ? null
-            : () => _push(PublicProfile(nickname: nick)),
-        child: Row(
-          children: [
-            CircleAvatar(
-              backgroundColor: Colors.white10,
-              child: Icon(
-                  follow ? Icons.person_add_alt_1 : Icons.heart_broken_outlined),
-            ),
-            const SizedBox(width: 12),
-            Expanded(child: Text(label, style: const TextStyle(height: 1.4))),
-            if (unread) const CircleAvatar(radius: 4, backgroundColor: Colors.white),
-          ],
+      child: ListTile(
+        leading: CircleAvatar(
+          backgroundColor: Colors.white10,
+          child: Icon(eventIcon(item), color: Colors.white70),
         ),
+        title: Text(label, style: const TextStyle(height: 1.4)),
+        subtitle: when.isEmpty
+            ? null
+            : Text(when, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+        trailing: unread
+            ? const CircleAvatar(radius: 4, backgroundColor: Colors.white)
+            : null,
+        onTap: () {
+          if (postUrl.isNotEmpty) {
+            _push(PostDetailScreen(url: postUrl, myId: myId));
+          } else if (nick.isNotEmpty) {
+            _push(PublicProfile(nickname: nick));
+          }
+        },
       ),
     );
   }
@@ -284,170 +666,394 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _profile() {
     final u = me;
-    if (u == null) return const Center(child: CircularProgressIndicator());
+    if (u == null) {
+      if (meError != null) {
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(meError!, textAlign: TextAlign.center,
+                    style: const TextStyle(color: muted)),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: () {
+                    setState(() => loadingMe = true);
+                    _loadMe();
+                  },
+                  child: const Text('Повторить'),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+      return const Center(child: NeoLoader(height: 120));
+    }
     final name = text(u, ['name', 'nickname'], 'Мой профиль');
+    final nick = text(u, ['nickname']);
+    final about = text(u, ['about', 'bio']);
     final id = pick(u, ['id', 'user_id']);
-    return ListView(
-      padding: const EdgeInsets.all(22),
-      children: [
-        const SizedBox(height: 25),
-        Center(child: avatar(name, radius: 48, fontSize: 32, url: avatarUrl(u))),
-        const SizedBox(height: 16),
-        Center(
-          child: Text(name,
-              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800)),
-        ),
-        Center(
-          child: Text('@${text(u, ['nickname'])}',
-              style: const TextStyle(color: muted)),
-        ),
-        const SizedBox(height: 14),
-        Text(text(u, ['about', 'bio']),
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: Colors.white70, height: 1.5)),
-        const SizedBox(height: 24),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            statColumn('Подписчики', u['followers']),
-            statColumn('Подписки', u['follow']),
-            statColumn('Публикации', u['posts_count']),
+    final followers = pick(u, ['followers', 'followers_count']);
+    final following = pick(u, ['follow', 'follow_count', 'following_count']);
+    final postsCount = pick(u, ['posts_count', 'posts']);
+    return RefreshIndicator(
+      onRefresh: _refreshFeed,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(22, 20, 22, 100),
+        children: [
+          Center(
+            child: avatar(name, radius: 48, fontSize: 32, url: avatarUrl(u)),
+          ),
+          const SizedBox(height: 14),
+          Center(
+            child: Text(
+              name,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+            ),
+          ),
+          if (nick.isNotEmpty)
+            Center(child: Text('@$nick', style: const TextStyle(color: muted))),
+          if (about.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            Text(
+              about,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, height: 1.5),
+            ),
           ],
-        ),
-        const SizedBox(height: 28),
-        OutlinedButton.icon(
-          onPressed: () async {
-            final saved = await Navigator.push<bool>(
-              context,
-              MaterialPageRoute(builder: (_) => EditProfileScreen(me: u)),
-            );
-            if (saved == true) {
-              if (mounted) snack(context, 'Профиль сохранён.');
-              await refresh();
-            }
-          },
-          icon: const Icon(Icons.edit_outlined),
-          label: const Text('Редактировать профиль'),
-        ),
-        if (id != null) ...[
+          const SizedBox(height: 22),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: [
+              statColumn('Подписчики', followers),
+              statColumn('Подписки', following),
+              statColumn('Публикации', postsCount),
+            ],
+          ),
+          const SizedBox(height: 24),
+          OutlinedButton.icon(
+            onPressed: () async {
+              final saved = await Navigator.push<bool>(
+                context,
+                MaterialPageRoute(builder: (_) => EditProfileScreen(me: u)),
+              );
+              if (saved == true) {
+                if (mounted) snack(context, 'Профиль сохранён.');
+                await _refreshFeed();
+              }
+            },
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Редактировать профиль'),
+          ),
+          const SizedBox(height: 26),
+          const Text(
+            'Мои публикации',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          ..._profilePostsWidgets(),
+          const SizedBox(height: 22),
+          OutlinedButton.icon(
+            onPressed: () => _push(
+              PostsListScreen(
+                title: 'Закладки',
+                myId: myId,
+                loader: (offset) => Api.favoritePosts(limit: pageSize, offset: offset),
+              ),
+            ),
+            icon: const Icon(Icons.bookmark_border_rounded),
+            label: const Text('Закладки'),
+          ),
+          if (id != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _push(
+                      UserListScreen(
+                        title: 'Подписчики',
+                        loader: () => Api.followers(id),
+                      ),
+                    ),
+                    icon: const Icon(Icons.people_outline, size: 18),
+                    label: const Text('Подписчики'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () => _push(
+                      UserListScreen(
+                        title: 'Подписки',
+                        loader: () => Api.following(id),
+                      ),
+                    ),
+                    icon: const Icon(Icons.person_add_alt_outlined, size: 18),
+                    label: const Text('Подписки'),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 10),
           OutlinedButton.icon(
-            onPressed: () => _push(UserListScreen(
-              title: 'Подписчики',
-              loader: () => Api.followers(id),
-            )),
-            icon: const Icon(Icons.people_outline),
-            label: const Text('Мои подписчики'),
+            onPressed: () => _push(
+              UserListScreen(
+                title: 'Заблокированные',
+                loader: () => Api.blockedUsers(),
+              ),
+            ),
+            icon: const Icon(Icons.block_rounded),
+            label: const Text('Заблокированные пользователи'),
           ),
           const SizedBox(height: 10),
           OutlinedButton.icon(
-            onPressed: () => _push(UserListScreen(
-              title: 'Подписки',
-              loader: () => Api.following(id),
-            )),
-            icon: const Icon(Icons.person_add_alt_outlined),
-            label: const Text('Мои подписки'),
+            onPressed: () => _push(const SearchScreen()),
+            icon: const Icon(Icons.search),
+            label: const Text('Найти человека'),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            onPressed: _logout,
+            icon: const Icon(Icons.logout_rounded),
+            label: const Text('Выйти из аккаунта'),
           ),
         ],
-        const SizedBox(height: 10),
-        OutlinedButton.icon(
-          onPressed: () => _push(const SearchScreen()),
-          icon: const Icon(Icons.search),
-          label: const Text('Найти человека'),
-        ),
-      ],
+      ),
     );
   }
 
-  Widget _errorCard(String title, String message, VoidCallback retry) =>
-      Container(
-        padding: const EdgeInsets.all(17),
-        decoration: BoxDecoration(
-          color: panel,
-          borderRadius: BorderRadius.circular(18),
+  List<Widget> _profilePostsWidgets() {
+    final out = <Widget>[];
+    if (loadingProfilePosts && profilePosts.isEmpty) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: Center(child: NeoLoader(height: 84, caption: 'публикации')),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Icon(Icons.info_outline, color: muted),
-            const SizedBox(height: 10),
-            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 7),
-            Text(message, style: const TextStyle(color: muted, fontSize: 12)),
-            TextButton(onPressed: retry, child: const Text('Повторить')),
-          ],
+      ];
+    }
+    if (profilePostsError != null && profilePosts.isEmpty) {
+      return [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: panel,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Публикации не загрузились',
+                  style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              Text(profilePostsError!,
+                  style: const TextStyle(color: muted, fontSize: 12)),
+              TextButton(
+                onPressed: () => _loadProfilePosts(reset: true),
+                child: const Text('Повторить'),
+              ),
+            ],
+          ),
         ),
-      );
+      ];
+    }
+    if (profilePosts.isEmpty) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text('Публикаций пока нет.', style: TextStyle(color: muted)),
+        ),
+      ];
+    }
+    if (profilePostsError != null) {
+      out.add(Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Text(
+          profilePostsError!,
+          style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+        ),
+      ));
+    }
+    for (final p in profilePosts) {
+      final pid = postId(p);
+      out.add(PostCard(
+        key: ValueKey('my-profile-$pid'),
+        post: p,
+        myId: myId,
+        onDeleted: () {
+          if (mounted) {
+            setState(() =>
+                profilePosts.removeWhere((x) => postId(x) == pid));
+          }
+        },
+        onChanged: () {},
+      ));
+    }
+    if (hasMoreProfilePosts) {
+      out.add(Center(
+        child: TextButton(
+          onPressed: loadingMoreProfilePosts ? null : () => _loadProfilePosts(),
+          child: Text(loadingMoreProfilePosts ? 'Загружаем…' : 'Показать ещё'),
+        ),
+      ));
+    }
+    return out;
+  }
 
-  // ---------- новая публикация ----------
+  // ---------- публикация поста ----------
 
-  Future<void> _compose() async {
-    final photo = await ImagePicker()
-        .pickImage(source: ImageSource.gallery, imageQuality: 90);
-    if (photo == null || !mounted) return;
+  Future<void> _composePost() async {
     final caption = TextEditingController();
-    final ok = await showModalBottomSheet<bool>(
+    XFile? photo;
+    final result = await showModalBottomSheet<Map<String, Object?>>(
       context: context,
       isScrollControlled: true,
       backgroundColor: panel,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          MediaQuery.of(ctx).viewInsets.bottom + 22,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Новая публикация',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
-            const SizedBox(height: 14),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Image.file(
-                File(photo.path),
-                height: 230,
-                width: double.infinity,
-                fit: BoxFit.cover,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            Future<void> pickPhoto() async {
+              final picked = await ImagePicker().pickImage(
+                source: ImageSource.gallery,
+                imageQuality: 90,
+              );
+              if (picked != null) setSheet(() => photo = picked);
+            }
+
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                20,
+                20,
+                20,
+                MediaQuery.of(ctx).viewInsets.bottom + 22,
               ),
-            ),
-            const SizedBox(height: 14),
-            TextField(
-              controller: caption,
-              maxLines: 4,
-              maxLength: 500,
-              decoration: dec('О чём молчишь сегодня?'),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              height: 52,
-              child: FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: Colors.black,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Новая публикация',
+                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 14),
+                    if (photo != null) ...[
+                      Stack(
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: Image.file(
+                              File(photo!.path),
+                              height: 220,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          Positioned(
+                            right: 8,
+                            top: 8,
+                            child: Material(
+                              color: Colors.black54,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () => setSheet(() => photo = null),
+                                child: const Padding(
+                                  padding: EdgeInsets.all(6),
+                                  child: Icon(Icons.close, size: 18),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    OutlinedButton.icon(
+                      onPressed: pickPhoto,
+                      icon: const Icon(Icons.image_outlined, size: 18),
+                      label: Text(photo == null
+                          ? 'Добавить фото (необязательно)'
+                          : 'Заменить фото'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: caption,
+                      maxLines: 4,
+                      maxLength: 500,
+                      decoration: dec('О чём вы думаете?'),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton(
+                        onPressed: () {
+                          final body = caption.text.trim();
+                          if (body.isEmpty && photo == null) {
+                            snack(ctx, 'Добавьте текст или фото.');
+                            return;
+                          }
+                          Navigator.pop(ctx, <String, Object?>{
+                            'text': body,
+                            'photo': photo,
+                          });
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: Colors.black,
+                        ),
+                        child: const Text('ОПУБЛИКОВАТЬ',
+                            style: TextStyle(fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ],
                 ),
-                child: const Text('ОПУБЛИКОВАТЬ'),
               ),
-            ),
-          ],
-        ),
-      ),
+            );
+          },
+        );
+      },
     );
-    final text0 = caption.text.trim();
     caption.dispose();
-    if (ok != true || !mounted) return;
-    snack(context, 'Загружаем фотографию…');
+    if (result == null || !mounted) return;
+    final body = (result['text'] as String?) ?? '';
+    final rawPhoto = result['photo'];
+    final picked = rawPhoto is XFile ? rawPhoto : null;
     try {
-      final url = await Api.uploadPhoto(photo);
-      await Api.publish(url, text0);
-      await refresh();
-      if (mounted) snack(context, 'Публикация отправлена.');
+      final images = <String>[];
+      if (picked != null) {
+        final url = await Api.uploadPhoto(picked);
+        images.add(url);
+      }
+      await Api.publish(text: body, images: images, filter: 0);
+      if (!mounted) return;
+      snack(context, 'Публикация опубликована.');
+      await _loadFeed(reset: true);
+      await _loadProfilePosts(reset: true);
     } catch (e) {
-      if (mounted) snack(context, 'Не удалось опубликовать: ${cleanError(e)}');
+      if (mounted) {
+        snack(context, 'Не удалось опубликовать: ${cleanError(e)}');
+      }
+    }
+  }
+
+  Future<void> _composeSecret() async {
+    final result = await Navigator.push<Map<String, dynamic>>(
+      context,
+      MaterialPageRoute(builder: (_) => const ComposeSecretScreen()),
+    );
+    if (result == null || !mounted) return;
+    await secretsKey.currentState?.reload();
+    final url = text(result, ['url']);
+    if (url.isNotEmpty && mounted) {
+      _push(SecretDetailScreen(url: url));
     }
   }
 }

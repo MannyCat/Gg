@@ -2,11 +2,17 @@ name: Build Grustnogram Neo APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Опубликовать GitHub Release v<версия из pubspec> с APK (для обновлений в приложении)'
+        type: boolean
+        default: false
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: neo-android-${{ github.ref }}
@@ -30,6 +36,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.3'
           cache: true
 
       - name: Generate Android host project
@@ -41,19 +48,67 @@ jobs:
       - name: Apply Android manifest
         run: cp config/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
+      - name: Apply app icon and splash resources
+        run: cp -r config/android-res/. android/app/src/main/res/
+
+      - name: Apply release signing config
+        run: |
+          cp config/android/app/build.gradle.kts android/app/build.gradle.kts
+          cp config/signing/neo-release.p12 android/app/neo-release.p12
+
       - name: Resolve dependencies
         run: flutter pub get
 
       - name: Analyze Dart source
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      - name: Read app version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' pubspec.yaml | head -n1)
+          if [ -z "$VERSION" ]; then
+            echo "::error::Не удалось прочитать version из pubspec.yaml"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Build release APK
-        run: flutter build apk --release
+        run: >-
+          flutter build apk --release
+          --dart-define=GITHUB_REPO=${{ github.repository }}
+
+      - name: Prepare APK artifact
+        run: cp build/app/outputs/flutter-apk/app-release.apk grustnogram-neo-${{ steps.version.outputs.version }}.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: grustnogram-neo-0.6.0-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: grustnogram-neo-${{ steps.version.outputs.version }}-apk
+          path: grustnogram-neo-${{ steps.version.outputs.version }}.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          APK="grustnogram-neo-${VERSION}.apk"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [ "$TAG" != "v${VERSION}" ]; then
+              echo "::error::Тег $TAG не совпадает с версией в pubspec.yaml (v${VERSION})"
+              exit 1
+            fi
+          else
+            TAG="v${VERSION}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" \
+              --target "${GITHUB_SHA}" \
+              --title "Grustnogram Neo ${VERSION}" \
+              --generate-notes
+          fi

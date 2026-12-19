@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../util.dart';
 
-/// Редактирование своего профиля: PUT /users/self.
+/// Редактирование своего профиля: PUT /users/self (multipart).
 /// Закрывается с результатом true, если профиль сохранён.
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key, required this.me});
@@ -19,7 +22,10 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController nickname;
   late final TextEditingController about;
   late final TextEditingController url;
+  String? avatarLink;
+  String? localAvatar;
   bool busy = false;
+  bool uploading = false;
 
   @override
   void initState() {
@@ -29,6 +35,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     nickname = TextEditingController(text: text(m, ['nickname']));
     about = TextEditingController(text: text(m, ['about', 'bio']));
     url = TextEditingController(text: text(m, ['url']));
+    avatarLink = avatarUrl(m);
   }
 
   @override
@@ -40,7 +47,31 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     super.dispose();
   }
 
+  Future<void> _pickAvatar() async {
+    if (uploading || busy) return;
+    try {
+      final photo = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        imageQuality: 90,
+      );
+      if (photo == null || !mounted) return;
+      setState(() => uploading = true);
+      final link = await Api.uploadPhoto(photo);
+      if (!mounted) return;
+      setState(() {
+        avatarLink = link;
+        localAvatar = photo.path;
+      });
+      snack(context, 'Аватар загружен. Не забудьте сохранить профиль.');
+    } catch (e) {
+      if (mounted) snack(context, 'Не удалось загрузить аватар: ${cleanError(e)}');
+    } finally {
+      if (mounted) setState(() => uploading = false);
+    }
+  }
+
   Future<void> _save() async {
+    if (busy || uploading) return;
     if (nickname.text.trim().isEmpty) {
       snack(context, 'Никнейм не может быть пустым.');
       return;
@@ -52,6 +83,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         nickname: nickname.text.trim(),
         about: about.text.trim(),
         url: url.text.trim(),
+        avatar: avatarLink,
       );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -61,12 +93,69 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     }
   }
 
+  Widget _avatarPreview() {
+    final label = name.text.trim().isEmpty ? '?' : name.text.trim();
+    final local = localAvatar;
+    if (local != null && local.isNotEmpty) {
+      return CircleAvatar(
+        radius: 46,
+        backgroundColor: Colors.white12,
+        backgroundImage: FileImage(File(local)),
+      );
+    }
+    return avatar(label, radius: 46, fontSize: 30, url: avatarLink);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('Редактировать профиль')),
         body: ListView(
           padding: const EdgeInsets.all(20),
           children: [
+            Center(
+              child: Stack(
+                children: [
+                  GestureDetector(
+                    onTap: _pickAvatar,
+                    child: _avatarPreview(),
+                  ),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: Material(
+                      color: Colors.white,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: _pickAvatar,
+                        child: Padding(
+                          padding: const EdgeInsets.all(7),
+                          child: uploading
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.black,
+                                  ),
+                                )
+                              : const Icon(Icons.camera_alt_rounded,
+                                  size: 18, color: Colors.black),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Center(
+              child: Text(
+                'Нажмите на аватар, чтобы сменить',
+                style: TextStyle(color: muted, fontSize: 11),
+              ),
+            ),
+            const SizedBox(height: 20),
             TextField(controller: name, decoration: dec('Имя')),
             const SizedBox(height: 12),
             TextField(
@@ -92,7 +181,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             SizedBox(
               height: 54,
               child: FilledButton(
-                onPressed: busy ? null : _save,
+                onPressed: busy || uploading ? null : _save,
                 style: FilledButton.styleFrom(
                   backgroundColor: Colors.white,
                   foregroundColor: Colors.black,

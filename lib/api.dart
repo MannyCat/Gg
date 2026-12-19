@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -6,11 +7,23 @@ import 'package:image_picker/image_picker.dart';
 
 /// Ошибка, которую вернул сервер или которая возникла при разборе ответа.
 class ApiException implements Exception {
-  ApiException(this.message, {this.status});
+  ApiException(
+    this.message, {
+    this.status,
+    this.codes = const [],
+    this.unauthorized = false,
+  });
+
   final String message;
   final int? status;
 
-  bool get isAuth => status == 401 || status == 403;
+  /// Коды из поля `err` ответа сервера (нули там означают «без ошибки»).
+  final List<int> codes;
+
+  /// Сервер прямо сообщил, что сессия недействительна (HTTP 4xx и код 4).
+  final bool unauthorized;
+
+  bool get isAuth => unauthorized || status == 401 || status == 403;
 
   @override
   String toString() => message;
@@ -18,76 +31,195 @@ class ApiException implements Exception {
 
 /// Клиент API Грустнограма.
 ///
-/// Маршруты и формат запросов (form-urlencoded, заголовок `access-token`)
-/// сверены со сторонним Python-клиентом herma123/grustnogramPythonAPI.
-/// Официальной спецификации нет. Методы, помеченные «не подтверждено»,
-/// в том клиенте отсутствуют и могут не работать.
+/// Маршруты, поля форм и коды ошибок сверены с JavaScript-бандлами сайта
+/// grustnogram.ru (модули `index-*.js`, `account-*.js`, `dialogs-*.js`,
+/// `item-*.js`, `secrets-*.js`, `useCommentThread-*.js`) и сторонним
+/// Python-клиентом herma123/grustnogramPythonAPI. Официальной спецификации
+/// нет, поэтому ответы разбираются осторожно, а неизвестные поля игнорируются.
 class Api {
   static const base = 'https://api.grustnogram.ru';
   static const msgBase = 'https://msg.grustnogram.ru';
-  static const media = 'https://media.grustnogram.ru/cors.php';
+  static const mediaBase = 'https://media.grustnogram.ru/';
+  static const media = '${mediaBase}cors.php';
+  static const mediaMsg = '${mediaBase}cors_msg.php';
+  static const site = 'https://grustnogram.ru';
   static const storage = FlutterSecureStorage();
   static const _timeout = Duration(seconds: 30);
-  static const _agent = 'GrustnogramNeo/0.6';
+  static const _uploadTimeout = Duration(seconds: 90);
+  static const _agent = 'GrustnogramNeo/0.7';
+
+  /// Расшифровка кодов ошибок из поля `err` (таблица сайта).
+  static const _errors = <int, String>{
+    4: 'Войдите в аккаунт',
+    5: 'Нет доступа',
+    100: 'Эта почта уже используется',
+    101: 'Этот никнейм уже занят',
+    102: 'Пользователь не найден',
+    103: 'Неверный пароль',
+    104: 'Публикация не найдена',
+    105: 'Комментарий пустой',
+    106: 'Комментарий не найден',
+    107: 'Нельзя удалить чужую публикацию',
+    108: 'Это действие нельзя применить к себе',
+    109: 'Не удалось прикрепить файлы',
+    110: 'Слишком много файлов',
+    111: 'Недопустимый никнейм',
+    112: 'Некорректная почта',
+    113: 'Не удалось загрузить аватар',
+    114: 'Не удалось загрузить файл',
+    115: 'Публикация не найдена',
+    116: 'Это не ваш комментарий',
+    117: 'Нельзя изменить чужую публикацию',
+    118: 'Неверный код',
+    119: 'Слишком много запросов восстановления. Попробуйте через сутки',
+    120: 'Ссылка недействительна или устарела',
+    121: 'Аккаунт уже активирован',
+    122: 'Эта почта уже используется',
+    123: 'Комментарий не найден',
+    124: 'Нельзя изменить чужой комментарий',
+    125: 'Время на это действие истекло',
+    126: 'Кружок не найден',
+    127: 'Это не ваш кружок',
+    128: 'Нет доступа',
+    129: 'Недопустимая длина сообщения',
+    130: 'Сообщение не найдено',
+    131: 'Нельзя изменить чужое сообщение',
+    132: 'Нельзя удалить чужое сообщение',
+    133: 'Пользователь не состоит в кружке',
+    134: 'Недопустимая роль',
+    135: 'Пользователь уже в кружке',
+    136: 'Пользователь запретил добавлять себя в кружки',
+    137: 'Это не закрытый кружок',
+    138: 'Заявка уже отправлена',
+    139: 'Заявка не найдена',
+    140: 'Неверный ответ',
+    141: 'Это закрытый кружок',
+    142: 'Это личная переписка',
+    143: 'Пользователь заблокировал вас',
+    995: 'Не удалось позвонить. Попробуйте позже',
+    996: 'Слишком много комментариев. Попробуйте позже',
+    997: 'Слишком много подписок. Попробуйте позже',
+    998: 'Слишком много запросов. Попробуйте позже',
+    999: 'Слишком много запросов. Попробуйте позже',
+  };
 
   // ---------- низкий уровень ----------
 
+  static String _seg(Object? value) => Uri.encodeComponent('$value');
+
+  /// Кодирует форму так, как это делает сайт: массивы уходят как `key[]`.
   static String _form(Map<String, Object?> data) {
-    final out = <String, Object>{};
-    data.forEach((key, value) {
+    final parts = <String>[];
+    void add(String key, Object? value) {
       if (value == null) return;
       if (value is Iterable) {
-        out[key] = value.map((e) => e.toString()).toList();
+        for (final item in value) {
+          if (item != null) add('$key[]', item);
+        }
+      } else if (value is Map) {
+        value.forEach((k, v) => add('$key[$k]', v));
       } else {
-        out[key] = value.toString();
+        parts.add('${Uri.encodeQueryComponent(key)}='
+            '${Uri.encodeQueryComponent(value.toString())}');
       }
-    });
-    return Uri(queryParameters: out).query;
+    }
+
+    data.forEach(add);
+    return parts.join('&');
   }
 
-  static Map<String, dynamic> _decode(http.Response r) {
+  static Map<String, Object?> _clean(Map<String, Object?> data) {
+    final out = <String, Object?>{};
+    data.forEach((key, value) {
+      if (value == null) return;
+      if (value is String && value.isEmpty) return;
+      out[key] = value;
+    });
+    return out;
+  }
+
+  static List<int> _codes(dynamic raw) {
+    final out = <int>[];
+    void parse(dynamic value) {
+      if (value is List) {
+        for (final item in value) {
+          parse(item);
+        }
+      } else if (value is num) {
+        out.add(value.toInt());
+      } else if (value is String) {
+        final parsed = int.tryParse(value.trim());
+        if (parsed != null) out.add(parsed);
+      }
+    }
+
+    parse(raw);
+    return out;
+  }
+
+  static List<String> _messages(dynamic raw) {
+    final out = <String>[];
+    void parse(dynamic value) {
+      if (value is List) {
+        for (final item in value) {
+          parse(item);
+        }
+      } else if (value is String) {
+        final clean = value.trim();
+        if (clean.isNotEmpty && clean.toLowerCase() != 'null') out.add(clean);
+      }
+    }
+
+    parse(raw);
+    return out;
+  }
+
+  static Map<String, dynamic> _decode(http.Response response) {
+    final status = response.statusCode;
+    final httpOk = status >= 200 && status < 300;
     dynamic decoded;
     try {
-      decoded = jsonDecode(utf8.decode(r.bodyBytes));
+      decoded = jsonDecode(utf8.decode(response.bodyBytes));
     } catch (_) {
-      throw ApiException(
-        'Сервер вернул непонятный ответ (${r.statusCode}).',
-        status: r.statusCode,
-      );
+      if (!httpOk) throw ApiException('Ошибка сервера $status.', status: status);
+      throw ApiException('Сервер вернул непонятный ответ ($status).',
+          status: status);
     }
-    final ok = r.statusCode >= 200 && r.statusCode < 300;
-    String? serverError;
-    if (decoded is Map) {
-      // Поле message считаем ошибкой только при неуспешном HTTP-статусе.
-      final fields = ok ? ['err_msg', 'error'] : ['err_msg', 'error', 'message'];
-      for (final field in fields) {
-        final raw = decoded[field];
-        final messages = <String>[];
-        if (raw is List) {
-          messages.addAll(raw.whereType<String>());
-        } else if (raw is String) {
-          messages.add(raw);
-        }
-        final clean = messages
-            .map((m) => m.trim())
-            .where((m) => m.isNotEmpty && m.toLowerCase() != 'null')
-            .toList();
-        if (clean.isNotEmpty) {
-          serverError = clean.join('\n');
+
+    final map = decoded is Map
+        ? Map<String, dynamic>.from(decoded)
+        : <String, dynamic>{'data': decoded};
+    final codes = _codes(map['err']);
+    final messages = _messages(map['err_msg']);
+    final hasError = codes.any((code) => code != 0);
+
+    if (!httpOk || hasError) {
+      String? mapped;
+      for (final code in codes) {
+        if (code != 0 && _errors.containsKey(code)) {
+          mapped = _errors[code];
           break;
         }
       }
-    }
-    if (!ok) {
+      String? fallback;
+      if (!httpOk) {
+        final top = _messages([map['message'], map['error']]);
+        if (top.isNotEmpty) fallback = top.join('\n');
+      }
+      final text = mapped ??
+          (messages.isNotEmpty ? messages.join('\n') : null) ??
+          fallback ??
+          (httpOk ? 'Сервер сообщил об ошибке.' : 'Ошибка сервера $status.');
+      final unauthorized =
+          status >= 400 && status < 500 && codes.contains(4);
       throw ApiException(
-        serverError ?? 'Ошибка сервера ${r.statusCode}.',
-        status: r.statusCode,
+        text,
+        status: status,
+        codes: codes,
+        unauthorized: unauthorized,
       );
     }
-    if (serverError != null) {
-      throw ApiException(serverError, status: r.statusCode);
-    }
-    return decoded is Map<String, dynamic> ? decoded : {'data': decoded};
+    return map;
   }
 
   static Future<Map<String, dynamic>> _call(
@@ -95,19 +227,27 @@ class Api {
     String path, {
     String method = 'GET',
     Map<String, Object?>? form,
-    Map<String, String>? query,
+    Map<String, Object?>? query,
     bool auth = true,
   }) async {
     var uri = Uri.parse('$host$path');
-    if (query != null && query.isNotEmpty) {
-      uri = uri.replace(queryParameters: {...uri.queryParameters, ...query});
+    if (query != null) {
+      final q = <String, String>{};
+      query.forEach((key, value) {
+        if (value != null) q[key] = value.toString();
+      });
+      if (q.isNotEmpty) {
+        uri = uri.replace(queryParameters: {...uri.queryParameters, ...q});
+      }
     }
     final req = http.Request(method, uri);
     req.headers['accept'] = 'application/json';
     req.headers['user-agent'] = _agent;
     if (auth) {
       final token = await storage.read(key: 'access_token');
-      if (token != null) req.headers['access-token'] = token;
+      if (token != null && token.isNotEmpty) {
+        req.headers['access-token'] = token;
+      }
     }
     if (form != null) {
       req.headers['content-type'] =
@@ -125,7 +265,7 @@ class Api {
     String path, {
     String method = 'GET',
     Map<String, Object?>? form,
-    Map<String, String>? query,
+    Map<String, Object?>? query,
   }) =>
       _call(base, path, method: method, form: form, query: query);
 
@@ -133,205 +273,724 @@ class Api {
     String path, {
     String method = 'GET',
     Map<String, Object?>? form,
-    Map<String, String>? query,
+    Map<String, Object?>? query,
   }) =>
       _call(msgBase, path, method: method, form: form, query: query);
+
+  static Future<void> _voidApi(
+    String path, {
+    String method = 'GET',
+    Map<String, Object?>? form,
+    Map<String, Object?>? query,
+  }) async {
+    await _api(path, method: method, form: form, query: query);
+  }
+
+  static Future<void> _voidMsg(
+    String path, {
+    String method = 'GET',
+    Map<String, Object?>? form,
+    Map<String, Object?>? query,
+  }) async {
+    await _msg(path, method: method, form: form, query: query);
+  }
+
+  /// PUT/POST с телом multipart/form-data (без файлов, только поля).
+  static Future<Map<String, dynamic>> _multipartFields(
+    String path,
+    Map<String, Object?> fields, {
+    String method = 'POST',
+  }) async {
+    final req = http.MultipartRequest(method, Uri.parse('$base$path'));
+    req.headers['accept'] = 'application/json';
+    req.headers['user-agent'] = _agent;
+    final token = await storage.read(key: 'access_token');
+    if (token != null && token.isNotEmpty) req.headers['access-token'] = token;
+    fields.forEach((key, value) {
+      if (value != null) req.fields[key] = value.toString();
+    });
+    final streamed = await req.send().timeout(_timeout);
+    final response = await http.Response.fromStream(streamed);
+    debugPrint('[api] $method /$path (multipart) -> ${response.statusCode}');
+    return _decode(response);
+  }
+
+  /// Загрузка файла на media.grustnogram.ru.
+  static Future<Map<String, dynamic>> _upload(
+    String url,
+    XFile file,
+  ) async {
+    final token = await storage.read(key: 'access_token');
+    if (token == null || token.isEmpty) {
+      throw ApiException('Сессия завершена. Войдите снова.',
+          status: 401, unauthorized: true);
+    }
+    final req = http.MultipartRequest('POST', Uri.parse(url));
+    req.headers.addAll({
+      'accept': 'application/json, text/plain, */*',
+      'user-agent': _agent,
+      'access-token': token,
+    });
+    final bytes = await file.readAsBytes();
+    req.files.add(http.MultipartFile.fromBytes(
+      'file',
+      bytes,
+      filename: file.name.isEmpty ? 'photo.jpg' : file.name,
+    ));
+    final streamed = await req.send().timeout(_uploadTimeout);
+    final response = await http.Response.fromStream(streamed);
+    debugPrint('[upload] ${Uri.parse(url).path} -> ${response.statusCode}');
+    return _decode(response);
+  }
 
   static dynamic payload(Map<String, dynamic> response) =>
       response.containsKey('data') ? response['data'] : response;
 
-  static List<dynamic> listPayload(Map<String, dynamic> response) {
-    final d = payload(response);
-    if (d is List) return d;
-    if (d is Map) {
-      for (final k in [
-        'posts', 'items', 'users', 'comments', 'notifications',
-        'followers', 'circles', 'messages', 'dialogs', 'results', 'data',
+  static List<dynamic> _extractList(dynamic value, [int depth = 0]) {
+    if (value is List) return value;
+    if (value is Map && depth < 5) {
+      for (final key in const [
+        'data', 'posts', 'items', 'users', 'comments', 'notifications',
+        'followers', 'circles', 'messages', 'dialogs', 'results', 'tags',
+        'replys', 'list', 'requests', 'secrets', 'reactions', 'feeds',
+        'catalog', 'catalogItems', 'blocks',
       ]) {
-        if (d[k] is List) return d[k] as List;
+        final found = value[key];
+        if (found is List) return found;
+      }
+      final nested = value['data'];
+      if (nested is Map || nested is List) {
+        return _extractList(nested, depth + 1);
       }
     }
-    return [];
+    return const [];
   }
 
-  static Map<String, dynamic> _map(Map<String, dynamic> response, String error) {
-    final d = payload(response);
-    if (d is! Map) throw ApiException(error);
-    return Map<String, dynamic>.from(d);
+  static List<dynamic> listPayload(Map<String, dynamic> response) =>
+      _extractList(payload(response));
+
+  static Map<String, dynamic> _map(
+      Map<String, dynamic> response, String error) {
+    final data = payload(response);
+    if (data is! Map) throw ApiException(error);
+    return Map<String, dynamic>.from(data);
   }
 
-  // ---------- сессия ----------
+  // ---------- сессия и служебное ----------
 
   static Future<bool> hasToken() async =>
-      (await storage.read(key: 'access_token')) != null;
+      (await storage.read(key: 'access_token'))?.isNotEmpty == true;
 
   static Future<void> login(String email, String password) async {
     final response = await _call(
       base,
       '/sessions',
       method: 'POST',
-      query: {'v': '2'},
-      form: {'email': email, 'password': password},
+      query: {'v': 2},
+      form: {'email': email, 'password': password, 'v': 2},
       auth: false,
     );
-    final data = response['data'] ?? response;
+    final data = payload(response);
     final token = data is Map ? data['access_token'] : null;
+    final status = data is Map ? data['status'] : null;
     if (token is! String ||
         token.trim().isEmpty ||
-        token.trim().toLowerCase() == 'null') {
+        token.trim().toLowerCase() == 'null' ||
+        (status != null && status.toString() != '1')) {
       throw ApiException('Сервер не вернул токен авторизации.');
     }
-    await storage.write(key: 'access_token', value: token);
+    await storage.write(key: 'access_token', value: token.trim());
   }
 
-  static Future<void> logout() => storage.delete(key: 'access_token');
+  /// Выход: пробуем завершить сессию на сервере и в любом случае стираем токен.
+  static Future<void> logout({bool remote = true}) async {
+    if (remote) {
+      try {
+        if (await hasToken()) {
+          await _api('/sessions/current', method: 'DELETE');
+        }
+      } catch (_) {
+        // Даже если сервер недоступен, локальную сессию завершаем.
+      }
+    }
+    await storage.delete(key: 'access_token');
+  }
 
-  // ---------- профиль и пользователи ----------
+  static Future<void> clearToken() => storage.delete(key: 'access_token');
+
+  static Future<bool> ping() async {
+    try {
+      await _call(base, '/ping', auth: false);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> status() async =>
+      _map(await _api('/status'), 'Не удалось прочитать статус.');
+
+  static Future<List<dynamic>> notifications({
+    int limit = 50,
+    String? type,
+    Object? lastId,
+  }) async =>
+      listPayload(await _api('/notifications', query: _clean({
+        'limit': limit,
+        'type': type,
+        'last_notification_id': lastId,
+      })));
+
+  // ---------- пользователи и профиль ----------
 
   static Future<Map<String, dynamic>> me() async =>
       _map(await _api('/users/self'), 'Не удалось прочитать профиль.');
 
   static Future<Map<String, dynamic>> user(String nickname) async =>
-      _map(await _api('/users/${Uri.encodeComponent(nickname)}'),
-          'Профиль не найден.');
+      _map(await _api('/users/${_seg(nickname)}'), 'Профиль не найден.');
+
+  static Future<List<dynamic>> searchUsers(String query,
+          {int limit = 30, int offset = 0}) async =>
+      listPayload(await _api('/users', query: {
+        'q': query,
+        'limit': limit,
+        'offset': offset,
+      }));
 
   static Future<void> editProfile({
     required String name,
     required String nickname,
     required String about,
     required String url,
+    String? avatar,
   }) async {
-    await _api('/users/self', method: 'PUT', form: {
+    await _multipartFields('/users/self', {
       'name': name,
       'nickname': nickname,
       'about': about,
       'url': url,
-    });
+      if (avatar != null && avatar.isNotEmpty) 'avatar': avatar,
+    }, method: 'PUT');
   }
 
-  static Future<void> follow(Object userId) async =>
-      _api('/users/$userId/follow', method: 'POST');
+  static Future<void> updateAvatar(String avatarUrl) async {
+    await _multipartFields('/users/self', {'avatar': avatarUrl},
+        method: 'PUT');
+  }
 
-  static Future<void> unfollow(Object userId) async =>
-      _api('/users/$userId/follow', method: 'DELETE');
+  static Future<void> follow(Object userId) =>
+      _voidApi('/users/${_seg(userId)}/follow', method: 'POST');
 
-  static Future<List<dynamic>> followers(Object userId, {int limit = 200}) async =>
-      listPayload(await _api('/followers/$userId',
-          query: {'limit': '$limit', 'id': '$userId'}));
+  static Future<void> unfollow(Object userId) =>
+      _voidApi('/users/${_seg(userId)}/follow', method: 'DELETE');
 
-  static Future<List<dynamic>> following(Object userId, {int limit = 200}) async =>
-      listPayload(await _api('/follow/$userId',
-          query: {'limit': '$limit', 'id': '$userId'}));
+  static Future<List<dynamic>> followers(Object userId,
+          {int limit = 200}) async =>
+      listPayload(await _api('/followers/${_seg(userId)}', query: {
+        'id': userId,
+        'limit': limit,
+      }));
+
+  static Future<List<dynamic>> following(Object userId,
+          {int limit = 200}) async =>
+      listPayload(await _api('/follow/${_seg(userId)}', query: {
+        'id': userId,
+        'limit': limit,
+      }));
+
+  static Future<void> favoriteUser(Object userId) =>
+      _voidApi('/users/${_seg(userId)}/favorite', method: 'POST');
+
+  static Future<void> unfavoriteUser(Object userId) =>
+      _voidApi('/users/${_seg(userId)}/favorite', method: 'DELETE');
+
+  static Future<void> blockUser(Object userId) =>
+      _voidApi('/users/${_seg(userId)}/block', method: 'POST');
+
+  static Future<void> unblockUser(Object userId) =>
+      _voidApi('/users/${_seg(userId)}/block', method: 'DELETE');
+
+  static Future<List<dynamic>> blockedUsers() async =>
+      listPayload(await _api('/users/blocked'));
+
+  static Future<void> complaintUser(Object userId, {int type = 1}) =>
+      _voidApi('/users/${_seg(userId)}/complaint',
+          method: 'POST', query: {'type': type});
 
   // ---------- лента и публикации ----------
 
-  static Future<List<dynamic>> feed({int limit = 20, String type = 'new'}) async =>
-      listPayload(await _api('/posts', query: {type: '1', 'limit': '$limit'}));
-
-  static Future<Map<String, dynamic>> status() async =>
-      _map(await _api('/status'), 'Не удалось прочитать статус.');
-
-  static Future<List<dynamic>> notifications() async =>
-      listPayload(await _api('/notifications'));
-
-  static Future<String> uploadPhoto(XFile photo) async {
-    final token = await storage.read(key: 'access_token');
-    if (token == null) {
-      throw ApiException('Сессия завершена. Войдите снова.', status: 401);
+  /// Лента: `warm` — тёплое (по умолчанию), `own` — своё, `new` — новое,
+  /// `hell` — неизведанное, `grustober` — Грустябрь.
+  static Future<List<dynamic>> feed({
+    int limit = 20,
+    String tab = 'warm',
+    Object? offsetPostId,
+  }) async {
+    final query = <String, Object?>{'limit': limit};
+    switch (tab) {
+      case 'own':
+        query['my'] = 1;
+      case 'new':
+        query['new'] = 1;
+      case 'hell':
+        query['my'] = 2;
+        query['hell'] = 1;
+      case 'grustober':
+        query['grustober'] = 1;
+      default:
+        query['my'] = 0;
     }
-    final req = http.MultipartRequest('POST', Uri.parse(media));
-    req.headers.addAll({
-      'accept': 'application/json, text/plain, */*',
-      'user-agent': _agent,
-      'access-token': token,
-    });
-    req.files.add(http.MultipartFile.fromBytes(
-      'file',
-      await photo.readAsBytes(),
-      filename: photo.name.isEmpty ? 'photo.jpg' : photo.name,
-    ));
-    final streamed = await req.send().timeout(const Duration(seconds: 90));
-    final response = await http.Response.fromStream(streamed);
-    final d = payload(_decode(response));
-    if (d is! String || d.isEmpty) {
-      throw ApiException('Сервис загрузки не вернул ссылку на фото.');
-    }
-    return d;
+    if (offsetPostId != null) query['offset_post_id'] = offsetPostId;
+    return listPayload(await _api('/posts', query: query));
   }
 
-  static Future<void> publish(String imageUrl, String caption) async =>
-      _api('/posts', method: 'POST', form: {
-        'filter': 0,
-        'text': caption,
-        'media': [imageUrl],
-        'id_circle': 0,
-        'circle_only': 0,
+  static Future<List<dynamic>> favoritePosts(
+          {int limit = 20, int offset = 0}) async =>
+      listPayload(await _api('/posts', query: {
+        'fav': 1,
+        'limit': limit,
+        'offset': offset,
+      }));
+
+  static Future<List<dynamic>> userPosts(Object userId,
+          {int limit = 20, int offset = 0}) async =>
+      listPayload(await _api('/posts', query: {
+        'id_user': userId,
+        'limit': limit,
+        'offset': offset,
+      }));
+
+  static Future<List<dynamic>> circlePosts(Object circleId,
+          {int limit = 20, int offset = 0}) async =>
+      listPayload(await _api('/posts', query: {
+        'id_circle': circleId,
+        'limit': limit,
+        'offset': offset,
+      }));
+
+  static Future<List<dynamic>> searchPosts(String query,
+          {int limit = 20, int offset = 0}) async =>
+      listPayload(await _api('/posts', query: {
+        'q': query,
+        'limit': limit,
+        'offset': offset,
+      }));
+
+  static Future<Map<String, dynamic>> postByUrl(String url) async =>
+      _map(await _api('/p/${_seg(url)}'), 'Публикация не найдена.');
+
+  static Future<void> publish({
+    required String text,
+    List<String> images = const [],
+    int filter = 0,
+    Object? circleId = 0,
+    bool circleOnly = false,
+  }) =>
+      _voidApi('/posts', method: 'POST', form: {
+        'filter': filter,
+        'text': text,
+        if (images.isNotEmpty) 'media': images,
+        'id_circle': circleId ?? 0,
+        'circle_only': circleOnly ? 1 : 0,
       });
 
-  static Future<void> deletePost(Object id) async =>
-      _api('/posts/$id', method: 'DELETE');
+  static Future<void> editPost(Object id, String text) =>
+      _voidApi('/posts/${_seg(id)}', method: 'PUT', form: {'text': text});
 
-  static Future<void> likePost(Object id) async =>
-      _api('/posts/$id/like', method: 'POST');
+  static Future<void> deletePost(Object id) =>
+      _voidApi('/posts/${_seg(id)}', method: 'DELETE');
 
-  static Future<void> unlikePost(Object id) async =>
-      _api('/posts/$id/like', method: 'DELETE');
+  static Future<void> likePost(Object id) =>
+      _voidApi('/posts/${_seg(id)}/like', method: 'POST');
 
-  static Future<void> favoritePost(Object id) async =>
-      _api('/posts/$id/favorite', method: 'POST');
+  static Future<void> unlikePost(Object id) =>
+      _voidApi('/posts/${_seg(id)}/like', method: 'DELETE');
 
-  static Future<void> unfavoritePost(Object id) async =>
-      _api('/posts/$id/favorite', method: 'DELETE');
+  static Future<void> favoritePost(Object id) =>
+      _voidApi('/posts/${_seg(id)}/favorite', method: 'POST');
 
-  static Future<void> repostPost(Object id) async =>
-      _api('/posts/$id/repost', method: 'POST');
+  static Future<void> unfavoritePost(Object id) =>
+      _voidApi('/posts/${_seg(id)}/favorite', method: 'DELETE');
 
-  // ---------- комментарии ----------
+  static Future<void> repostPost(Object id, {String comment = ''}) =>
+      _voidApi('/posts/${_seg(id)}/repost',
+          method: 'POST', form: {'repost_comment': comment});
 
-  /// Не подтверждено: в Python-клиенте нет чтения комментариев.
-  static Future<List<dynamic>> comments(Object postId) async =>
-      listPayload(await _api('/posts/$postId/comments'));
+  static Future<List<dynamic>> postLikes(Object id,
+          {int limit = 50, int offset = 0}) async =>
+      listPayload(await _api('/posts/${_seg(id)}/likes', query: {
+        'id': id,
+        'limit': limit,
+        'offset': offset,
+      }));
+
+  static Future<void> viewPost(Object id) => _voidApi('/posts/${_seg(id)}/view',
+      method: 'POST', form: {'web': 1});
+
+  static Future<void> complaintPost(Object id, {int type = 1}) =>
+      _voidApi('/posts/${_seg(id)}/complaint',
+          method: 'POST', query: {'type': type});
+
+  // ---------- комментарии к публикациям ----------
+
+  static Future<List<dynamic>> comments(Object postId,
+          {Object? lastCommentId}) async =>
+      listPayload(await _api('/posts/${_seg(postId)}/comments',
+          query: _clean({
+            'id': postId,
+            'last_comment_id': lastCommentId,
+          })));
 
   static Future<void> addComment(Object postId, String text,
-          {Object replyTo = 0}) async =>
-      _api('/posts/$postId/comments', method: 'POST', form: {
+          {Object replyTo = 0}) =>
+      _voidApi('/posts/${_seg(postId)}/comments', method: 'POST', form: {
         'comment': text,
         'reply_to': replyTo,
         'privated': 0,
-        'attachments': <String>[],
       });
 
-  static Future<void> deleteComment(Object id) async =>
-      _api('/posts/comments/$id', method: 'DELETE');
+  static Future<void> deleteComment(Object id) =>
+      _voidApi('/posts/comments/${_seg(id)}', method: 'DELETE');
 
-  static Future<void> likeComment(Object id) async =>
-      _api('/comments/$id/like', method: 'POST');
+  static Future<void> editComment(Object id, String text) =>
+      _voidApi('/comments/${_seg(id)}',
+          method: 'PUT', form: {'comment': text}, query: {'comment': text});
 
-  static Future<void> unlikeComment(Object id) async =>
-      _api('/comments/$id/like', method: 'DELETE');
+  static Future<void> likeComment(Object id) =>
+      _voidApi('/comments/${_seg(id)}/like', method: 'POST');
 
-  // ---------- «Кружки» и сообщения ----------
+  static Future<void> unlikeComment(Object id) =>
+      _voidApi('/comments/${_seg(id)}/like', method: 'DELETE');
 
-  static Future<List<dynamic>> dialogs({int limit = 100}) async =>
-      listPayload(await _msg('/dialogs', query: {'type': '0', 'limit': '$limit'}));
+  static Future<List<dynamic>> commentReplies(Object postId, Object replyId,
+          {Object? lastCommentId}) async =>
+      listPayload(await _api(
+          '/posts/${_seg(postId)}/commentsreply/${_seg(replyId)}',
+          query: _clean({
+            'id': postId,
+            'replay_id': replyId,
+            'last_comment_id': lastCommentId,
+          })));
 
-  static Future<List<dynamic>> circleMessages(Object circleId,
-          {int limit = 50}) async =>
-      listPayload(await _msg('/circles/$circleId/messages',
-          query: {'id': '$circleId', 'limit': '$limit'}));
+  static Future<void> complaintComment(Object id, {int type = 1}) =>
+      _voidApi('/posts/comments/${_seg(id)}/complaint',
+          method: 'POST', query: {'type': type});
 
-  static Future<void> sendMessage(Object circleId, String text,
-          {Object replyTo = 0}) async =>
-      _msg('/circles/$circleId/messages', method: 'POST', form: {
-        'attachments': <String>[],
-        'message': text,
-        'my': 1,
-        'id': circleId,
-        'id_user': 0,
-        'reactions': <String>[],
+  // ---------- секреты ----------
+
+  static Future<List<dynamic>> secrets({
+    int limit = 20,
+    int offset = 0,
+    Object? offsetPostId,
+    String? q,
+    int? notall,
+    String? sort,
+  }) async =>
+      listPayload(await _api('/secrets', query: _clean({
+        'limit': limit,
+        'notall': notall ?? 1,
+        if (offset > 0) 'offset': offset,
+        'offset_post_id': offsetPostId,
+        'q': q,
+        'sort': sort,
+      })));
+
+  static Future<List<dynamic>> favoriteSecrets(
+          {int limit = 20, int offset = 0}) async =>
+      listPayload(await _api('/secrets', query: {
+        'fav': 1,
+        'limit': limit,
+        'offset': offset,
+      }));
+
+  static Future<Map<String, dynamic>> publishSecret(
+      String secret, {
+      bool commentOff = false,
+      List<String> tags = const [],
+    }) async {
+    final response = await _api('/secrets', method: 'POST', form: {
+      'secret': secret,
+      'comment_off': commentOff ? 1 : 0,
+      if (tags.isNotEmpty) 'tags': tags,
+    });
+    final data = payload(response);
+    return data is Map ? Map<String, dynamic>.from(data) : <String, dynamic>{};
+  }
+
+  static Future<Map<String, dynamic>> secretByUrl(String url) async =>
+      _map(await _api('/s/${_seg(url)}'), 'Секрет не найден.');
+
+  static Future<List<dynamic>> secretTags({String? q}) async =>
+      listPayload(await _api('/secrets/tags', query: _clean({'q': q})));
+
+  static Future<void> likeSecret(Object id) =>
+      _voidApi('/secrets/${_seg(id)}/like', method: 'POST');
+
+  static Future<void> unlikeSecret(Object id) =>
+      _voidApi('/secrets/${_seg(id)}/like', method: 'DELETE');
+
+  static Future<void> favoriteSecret(Object id) =>
+      _voidApi('/secrets/${_seg(id)}/favorite', method: 'POST');
+
+  static Future<void> unfavoriteSecret(Object id) =>
+      _voidApi('/secrets/${_seg(id)}/favorite', method: 'DELETE');
+
+  static Future<void> repostSecret(Object id, {String comment = ''}) =>
+      _voidApi('/secrets/${_seg(id)}/repost',
+          method: 'POST', form: {'repost_comment': comment});
+
+  static Future<void> viewSecret(Object id) =>
+      _voidApi('/secrets/${_seg(id)}/view',
+          method: 'POST', form: {'web': 1}, query: {'web': 1});
+
+  static Future<void> complaintSecret(Object id, {int type = 1}) =>
+      _voidApi('/secrets/${_seg(id)}/complaint',
+          method: 'POST', query: {'type': type});
+
+  static Future<List<dynamic>> secretComments(Object secretId,
+          {Object? lastCommentId}) async =>
+      listPayload(await _api('/secrets/${_seg(secretId)}/comments',
+          query: _clean({
+            'id': secretId,
+            'last_comment_id': lastCommentId,
+          })));
+
+  static Future<void> addSecretComment(Object secretId, String text,
+          {Object replyTo = 0}) =>
+      _voidApi('/secrets/${_seg(secretId)}/comments', method: 'POST', form: {
+        'comment': text,
         'reply_to': replyTo,
       });
 
-  static Future<void> deleteMessage(Object id) async =>
-      _msg('/circles/message/$id', method: 'DELETE');
+  static Future<void> deleteSecretComment(Object id) =>
+      _voidApi('/secrets/comments/${_seg(id)}', method: 'DELETE');
+
+  static Future<void> likeSecretComment(Object id) =>
+      _voidApi('/scomments/${_seg(id)}/like', method: 'POST');
+
+  static Future<void> unlikeSecretComment(Object id) =>
+      _voidApi('/scomments/${_seg(id)}/like', method: 'DELETE');
+
+  static Future<List<dynamic>> secretCommentReplies(
+          Object secretId, Object replyId,
+          {Object? lastCommentId}) async =>
+      listPayload(await _api(
+          '/secrets/${_seg(secretId)}/commentsreply/${_seg(replyId)}',
+          query: _clean({
+            'id': secretId,
+            'replay_id': replyId,
+            'last_comment_id': lastCommentId,
+          })));
+
+  static Future<void> complaintSecretComment(Object id, {int type = 1}) =>
+      _voidApi('/secrets/comments/${_seg(id)}/complaint',
+          method: 'POST', query: {'type': type});
+
+  // ---------- кружки и сообщения ----------
+
+  static Future<List<dynamic>> dialogs({
+    int limit = 20,
+    int type = 0,
+    String? q,
+    Object? lastMsgTime,
+  }) async =>
+      listPayload(await _msg('/dialogs', query: _clean({
+        'type': type,
+        'limit': limit,
+        'q': q,
+        'last_msg_time': lastMsgTime,
+      })));
+
+  static Future<List<dynamic>> reactions() async =>
+      listPayload(await _api('/reactions'));
+
+  static Future<List<dynamic>> circleList({
+    int limit = 10,
+    int? type,
+    bool own = false,
+    String? q,
+    Object? lastCircleId,
+  }) async =>
+      listPayload(await _api('/circles', query: _clean({
+        'type': type,
+        'own': own ? 1 : null,
+        'limit': limit,
+        'q': q,
+        'last_circle_id': lastCircleId,
+      })));
+
+  static Future<List<dynamic>> circleTags() async =>
+      listPayload(await _api('/circles/tags'));
+
+  static Future<Map<String, dynamic>> circle(Object id) async =>
+      _map(await _api('/circles/${_seg(id)}'), 'Кружок не найден.');
+
+  static Future<List<dynamic>> circleUsers(Object id,
+          {int limit = 50, int offset = 0, String? q}) async =>
+      listPayload(await _api('/circles/${_seg(id)}/users',
+          query: _clean({
+            'limit': limit,
+            'offset': offset,
+            'q': q,
+          })));
+
+  static Future<Map<String, dynamic>> createCircle(
+      Map<String, Object?> data) async {
+    final response = await _api('/circles', method: 'POST', form: data);
+    final result = payload(response);
+    return result is Map
+        ? Map<String, dynamic>.from(result)
+        : <String, dynamic>{};
+  }
+
+  static Future<Map<String, dynamic>> updateCircle(
+      Object id, Map<String, Object?> data) async {
+    final response = await _api('/circles/${_seg(id)}',
+        method: 'PUT', form: {...data, 'id': id});
+    final result = payload(response);
+    return result is Map
+        ? Map<String, dynamic>.from(result)
+        : <String, dynamic>{};
+  }
+
+  static Future<void> deleteCircle(Object id) =>
+      _voidApi('/circles/${_seg(id)}', method: 'DELETE');
+
+  static Future<void> enjoyCircle(Object id) =>
+      _voidApi('/circles/${_seg(id)}/enjoy', method: 'POST', form: {'id': id});
+
+  static Future<void> leaveCircle(Object id) =>
+      _voidApi('/circles/${_seg(id)}/left', method: 'POST', form: {'id': id});
+
+  static Future<void> requestCircle(Object id, String request) =>
+      _voidApi('/circles/${_seg(id)}/request',
+          method: 'POST', form: {'id': id, 'request': request});
+
+  static Future<List<dynamic>> circleRequests(Object id) async =>
+      listPayload(await _api('/circles/${_seg(id)}/requests'));
+
+  static Future<void> answerCircleRequest(
+    Object circleId,
+    Object requestId, {
+    required Object result,
+  }) =>
+      _voidApi(
+        '/circles/${_seg(circleId)}/request/${_seg(requestId)}',
+        method: 'PUT',
+        query: {'result': result},
+        form: {'result': result},
+      );
+
+  static Future<void> circleNotifications(Object id, bool enabled) =>
+      _voidApi('/circles/${_seg(id)}/notifications',
+          method: 'PUT',
+          form: {'id': id, 'notifications': enabled ? 1 : 0});
+
+  static Future<void> circlePostsView(Object id, bool enabled) =>
+      _voidApi('/circles/${_seg(id)}/posts',
+          method: 'PUT', form: {'id': id, 'posts_view': enabled ? 1 : 0});
+
+  static Future<void> pinCircle(Object id, bool pinned) =>
+      _voidMsg('/circles/${_seg(id)}/pin',
+          method: 'PUT', form: {'pinned': pinned ? 1 : 0});
+
+  static Future<void> reportCircle(Object id, {int type = 1}) =>
+      _voidApi('/circles/${_seg(id)}/complaint',
+          method: 'POST', form: {'id': id, 'type': type});
+
+  static Future<List<dynamic>> circleMessages(Object id,
+          {int limit = 50, Object? lastMsgId}) async =>
+      listPayload(await _msg('/circles/${_seg(id)}/messages',
+          query: _clean({
+            'id': id,
+            'limit': limit,
+            'last_msg_id': lastMsgId,
+          })));
+
+  /// Отправка сообщения в кружок или личную переписку.
+  ///
+  /// Как и на сайте: путь и `id` — это id кружка/диалога (0 для нового
+  /// личного чата), `id_user` — id получателя только для нового чата.
+  /// Возвращает payload ответа (там может быть `id_circle` нового диалога).
+  static Future<Map<String, dynamic>> sendMessage(
+    Object circleId,
+    String text, {
+    Object replyTo = 0,
+    Object? recipientId,
+    List<Map<String, Object?>> attachments = const [],
+  }) async {
+    final target = circleId is num ? circleId.toInt() : int.tryParse('$circleId') ?? 0;
+    final form = <String, Object?>{
+      'id': target,
+      'message': text,
+      'reply_to': replyTo,
+      'my': 1,
+      'id_user': recipientId ?? 0,
+      'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    };
+    for (var i = 0; i < attachments.length; i++) {
+      final prefix = 'attachments[$i]';
+      attachments[i].forEach((key, value) {
+        if (value != null) form['$prefix[$key]'] = value;
+      });
+    }
+    final response = await _msg('/circles/${_seg(target)}/messages',
+        method: 'POST', form: form);
+    // Возвращаем весь ответ: сайт берёт id нового диалога из id_circle
+    // на верхнем уровне, а не из data.
+    return response;
+  }
+
+  static Future<void> complaintMessage(Object id, {int type = 1}) =>
+      _voidMsg('/circles/message/${_seg(id)}/complaint',
+          method: 'POST', form: {'id': id, 'type': type});
+
+  static Future<void> editMessage(Object id, String text) =>
+      _voidMsg('/circles/message/${_seg(id)}',
+          method: 'PUT', form: {'id': id, 'message': text});
+
+  static Future<void> deleteMessage(Object id) =>
+      _voidMsg('/circles/message/${_seg(id)}', method: 'DELETE');
+
+  static Future<void> sendReaction(Object messageId, Object reactionId) =>
+      _voidMsg('/messages/${_seg(messageId)}/reaction/${_seg(reactionId)}',
+          method: 'POST', form: {
+            'message_id': messageId,
+            'reaction_id': reactionId,
+          });
+
+  static Future<void> clearReaction(Object messageId) =>
+      _voidMsg('/messages/${_seg(messageId)}/reaction', method: 'DELETE');
+
+  static Future<void> setRead(Object circleId) =>
+      _voidMsg('/circles/${_seg(circleId)}/read', method: 'POST', form: {'id': circleId});
+
+  static Future<void> clearChat(Object circleId) =>
+      _voidApi('/circles/${_seg(circleId)}/messages', method: 'DELETE');
+
+  // ---------- загрузка изображений ----------
+
+  /// POST media/cors.php — возвращает URL загруженного фото.
+  static Future<String> uploadPhoto(XFile photo) async {
+    final response = await _upload(media, photo);
+    final data = payload(response);
+    if (data is! String || data.isEmpty) {
+      throw ApiException('Сервис загрузки не вернул ссылку на фото.');
+    }
+    return data;
+  }
+
+  /// POST media/cors_msg.php — возвращает `{url, h, w}` для вложения чата.
+  static Future<Map<String, dynamic>> uploadMessagePhoto(XFile photo) async {
+    final response = await _upload(mediaMsg, photo);
+    final data = payload(response);
+    if (data is! String || data.isEmpty) {
+      throw ApiException('Сервис загрузки не вернул ссылку на изображение.');
+    }
+    return {
+      'url': data,
+      'h': response['h'],
+      'w': response['w'],
+    };
+  }
 }
