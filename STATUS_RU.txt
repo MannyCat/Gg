@@ -74,7 +74,10 @@ Grustnogram Neo 0.8.2
   ответ с цитатой, правка/удаление своих, жалоба, реакции-стикеры и
   значки на сообщениях, фото-вложения (cors_msg.php), аудио и
   вложенные публикации/секреты ссылкой, системные сообщения, отметка
-  о прочтении, обновление раз в 10 секунд.
+  о прочтении, обновление раз в 10 секунд. Аватарки авторов в
+  сообщениях (слева от пузыря) и в шапке личного чата; переход в
+  профиль по нажатию на аватар/имя в сообщении, имя в цитате, шапку
+  чата и аватар личного диалога в списке бесед.
 - Профили: свой и чужой, подписка/отписка, закладки, блокировка,
   жалоба, чат, подписчики/подписки/заблокированные, публикации прямо
   в профиле, стихотворение. Владелец кружка не видит у участника
@@ -131,29 +134,37 @@ Flutter 3.50.3 / Dart 3.14.3, сценарий как в CI:
   (новая политика Flutter, в CI info не считаются ошибкой).
 - flutter test (сравнение версий, разбор релиза GitHub, repoSlug):
   3 теста пройдены.
-- flutter build apk --release: APK собран, ~51,7 МБ, versionCode 8,
-  versionName 0.8.0, minSdk 24, targetSdk 36, пакет
-  ru.grustnogramneo.grustnogram_neo; подпись проверена apksigner:
-  CN=Grustnogram Neo, SHA-256 56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:
-  4C:E1:D8:70:EE:B8:22:FC:23:F6:B2:13:E4:FC:02:C7:ED:E0:53.
-На телефоне и на живом аккаунте версия 0.8.0 не запускалась:
-установка и реальные запросы к серверу пока не проверены.
-- GitHub Actions (MannyCat/Gg): push в main - run 50536441501 успешен
-  (все шаги зелёные); публикация релиза - run 50536937125 успешен.
-  Опубликован релиз v0.8.0 с ассетом grustnogram-neo-0.8.0.apk
-  (54 233 841 байт, SHA-256
-  174f212849bd25e604203bcf4bbf1116cd8909bacde29cdb611bf72a78bcb189).
-  Анонимный GET /repos/MannyCat/Gg/releases/latest возвращает этот
-  релиз; в libapp.so всех ABI зашит репозиторий MannyCat/Gg.
+- flutter build apk --release: локально APK собран (~51,7 МБ,
+  versionCode 10, versionName 0.8.2, minSdk 24, targetSdk 36, пакет
+  ru.grustnogramneo.grustnogram_neo, GITHUB_REPO=MannyCat/Gg);
+  подпись проверена apksigner: CN=Grustnogram Neo, SHA-256
+  56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:EE:B8:22:FC:23:
+  F6:B2:13:E4:FC:02:C7:ED:E0:53.
+- GitHub Actions (MannyCat/Gg): run 50558695611 (workflow_dispatch)
+  упал на шаге Build release APK из-за временного 429 Too Many Requests
+  от Maven Central (kotlin-gradle-plugins-bom), не из-за кода.
+  Повторный workflow_dispatch - run 50558886794 успешен (все шаги
+  зелёные). Опубликован релиз v0.8.2 с ассетом
+  grustnogram-neo-0.8.2.apk (54 233 869 байт, SHA-256
+  25cbf9693a484b8a3693b05e3fa2550053ebfa00d758b391453ed47f8491cbf0,
+  versionCode 10, versionName 0.8.2, minSdk 24, targetSdk 36).
+  Анонимный GET /repos/MannyCat/Gg/releases/latest возвращает v0.8.2;
+  в libapp.so всех ABI зашит репозиторий MannyCat/Gg; в APK 10 PNG
+  иконок. Промежуточный релиз v0.8.1 (run 50538615923, удлинённый
+  прелоадер) также успешен и опубликован.
+На телефоне и на живом аккаунте версия 0.8.2 не запускалась:
+установка, реальные запросы к серверу и новые аватарки/переходы в
+профиль пока не проверены на устройстве.
 
 APK:
 Репозиторий: https://github.com/MannyCat/Gg
-Релиз: https://github.com/MannyCat/Gg/releases/tag/v0.8.0
+Последний релиз: https://github.com/MannyCat/Gg/releases/tag/v0.8.2
 Сборка - GitHub Actions (workflow Build Grustnogram Neo APK),
-Flutter закреплён на 3.50.3, артефакт grustnogram-neo-0.8.0-apk,
-релиз на GitHub - v0.8.0. Готовые файлы сохраняются в папке releases
-проекта (не в git): releases/grustnogram-neo-0.8.0.apk,
-grustnogram_neo_0.8.0_source.zip, SHA256SUMS.txt (там же остались
-файлы 0.7.0). Для публикации следующей версии: поднять version в
-pubspec.yaml и neoVersion/neoBuild в lib/app_info.dart, отправить в
-main и запустить workflow с publish_release=true (или пуш тега vX.Y.Z).
+Flutter закреплён на 3.50.3, артефакт grustnogram-neo-0.8.2-apk,
+релиз на GitHub - v0.8.2. Готовые файлы сохраняются в папке releases
+проекта (не в git): releases/grustnogram-neo-0.8.2.apk,
+grustnogram_neo_0.8.2_source.zip, SHA256SUMS.txt (там же остались
+0.8.1, 0.8.0 и 0.7.0). Для публикации следующей версии (0.8.3+11):
+поднять version в pubspec.yaml и neoVersion/neoBuild в
+lib/app_info.dart, отправить в main и запустить workflow с
+publish_release=true (или пуш тега v0.8.3).
