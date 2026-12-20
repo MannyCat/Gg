@@ -48,6 +48,9 @@ jobs:
       - name: Apply Android manifest
         run: cp config/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
 
+      - name: Apply in-app update installer
+        run: cp config/android/app/src/main/kotlin/ru/grustnogramneo/grustnogram_neo/MainActivity.kt android/app/src/main/kotlin/ru/grustnogramneo/grustnogram_neo/MainActivity.kt
+
       - name: Apply app icon and splash resources
         run: cp -r config/android-res/. android/app/src/main/res/
 
