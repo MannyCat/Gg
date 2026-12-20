@@ -92,7 +92,7 @@
 Собранные файлы лежат в папке `releases`:
 
 - `grustnogram-neo-0.9.0.apk` — release-сборка из GitHub Actions (54 496 665 байт, SHA-256 `473c45ae935452cf087cc099329d9da00436ce26f55ac04c6a416ddc155f06cd`), подписана постоянным ключом проекта; этот же файл прикреплён к [релизу v0.9.0](https://github.com/MannyCat/Gg/releases/tag/v0.9.0);
-- `grustnogram_neo_0.9.0_source.zip` — исходники проекта без папки `releases` (SHA-256 `ff2fc49a95c327cd6e5f9d30170865312520f0fbb56c5d53e5fd176613265b31`);
+- `grustnogram_neo_0.9.0_source.zip` — исходники проекта без папки `releases`;
 - `grustnogram-neo-0.8.2.apk` (54 233 869 байт, SHA-256 `25cbf9693a484b8a3693b05e3fa2550053ebfa00d758b391453ed47f8491cbf0`), `grustnogram_neo_0.8.2_source.zip`, `grustnogram-neo-0.8.1.apk` (54 233 841 байт, SHA-256 `55b8875bbc3e5fda03fe2d5c92a9e3e927e7e520805378314495278d7261b4db`), `grustnogram-neo-0.8.0.apk` и `grustnogram_neo_0.8.0_source.zip` — предыдущие версии 0.8.x;
 - `grustnogram-neo-0.7.0.apk` и `grustnogram_neo_0.7.0_source.zip` — старая версия (подписана отладочным ключом, поэтому 0.8.x и 0.9.0 ставятся только после её удаления);
 - `SHA256SUMS.txt` — контрольные суммы.
