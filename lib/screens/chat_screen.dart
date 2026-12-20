@@ -8,6 +8,7 @@ import '../api.dart';
 import '../util.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/neo_loader.dart';
+import 'profile_screen.dart';
 
 /// Переписка: личный чат или сообщения кружка (msg.grustnogram.ru).
 /// Для нового личного чата circleId = 0 и передаётся recipientId.
@@ -17,11 +18,20 @@ class ChatScreen extends StatefulWidget {
     required this.circleId,
     required this.title,
     this.recipientId,
+    this.peerNickname,
+    this.peerName,
+    this.peerAvatar,
   });
 
   final Object circleId;
   final Object? recipientId;
   final String title;
+
+  /// Данные собеседника для личного чата: аватар в шапке и переход
+  /// в профиль по нажатию на него.
+  final String? peerNickname;
+  final String? peerName;
+  final String? peerAvatar;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -407,12 +417,27 @@ class _ChatScreenState extends State<ChatScreen> {
     return null;
   }
 
-  void _openAuthor(Map<String, dynamic> m) {
-    // Автор показывается в пузыре; переход в профиль доступен из меню.
-    final nick = _authorNick(m);
+  void _openProfile(String nick) {
     if (nick.isEmpty) return;
-    Clipboard.setData(ClipboardData(text: '@$nick'));
-    snack(context, 'Никнейм @$nick скопирован.');
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => PublicProfile(nickname: nick)),
+    );
+  }
+
+  void _openAuthorProfile(Map<String, dynamic> m) {
+    final nick = _authorNick(m);
+    if (nick.isEmpty) {
+      snack(context, 'Не удалось определить автора сообщения.');
+      return;
+    }
+    _openProfile(nick);
+  }
+
+  void _openPeerProfile() {
+    final nick = widget.peerNickname;
+    if (nick == null || nick.isEmpty) return;
+    _openProfile(nick);
   }
 
   // ---------- действия с сообщениями ----------
@@ -437,6 +462,12 @@ class _ChatScreenState extends State<ChatScreen> {
               title: const Text('Ответить'),
               onTap: () => Navigator.pop(ctx, 'reply'),
             ),
+            if (!mine && _authorNick(m).isNotEmpty)
+              ListTile(
+                leading: const Icon(Icons.person_outline_rounded),
+                title: const Text('Профиль автора'),
+                onTap: () => Navigator.pop(ctx, 'profile'),
+              ),
             ListTile(
               leading: const Icon(Icons.emoji_emotions_outlined),
               title: const Text('Реакция'),
@@ -474,6 +505,8 @@ class _ChatScreenState extends State<ChatScreen> {
     switch (choice) {
       case 'reply':
         setState(() => replyTo = m);
+      case 'profile':
+        _openAuthorProfile(m);
       case 'react':
         await _pickReactionForMessage(m);
       case 'copy':
@@ -741,6 +774,48 @@ class _ChatScreenState extends State<ChatScreen> {
 
   // ---------- интерфейс ----------
 
+  Widget _appBarTitle() {
+    final nick = widget.peerNickname ?? '';
+    if (nick.isEmpty) {
+      return Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis);
+    }
+    final label = (widget.peerName ?? widget.title).trim();
+    return InkWell(
+      onTap: _openPeerProfile,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            avatar(label.isEmpty ? nick : label,
+                radius: 17, url: widget.peerAvatar),
+            const SizedBox(width: 10),
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label.isEmpty ? widget.title : label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    '@$nick',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: muted, fontSize: 11),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     Widget body;
@@ -815,7 +890,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: _appBarTitle(),
         actions: [
           IconButton(
             onPressed: () => _refresh(),
@@ -868,81 +943,106 @@ class _ChatScreenState extends State<ChatScreen> {
     final fg = mine ? Colors.black : Colors.white;
     final subtle = mine ? Colors.black54 : Colors.white38;
 
-    return Align(
-      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-      child: GestureDetector(
-        onLongPress: () => _showMessageMenu(m),
-        child: Container(
-          margin: const EdgeInsets.only(bottom: 8),
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-          constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.82,
-          ),
-          decoration: BoxDecoration(
-            color: mine ? Colors.white : panel,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (!mine && (author.isNotEmpty || nick.isNotEmpty))
-                GestureDetector(
-                  onTap: () => _openAuthor(m),
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 3),
-                    child: Text(
-                      author.isNotEmpty
-                          ? (nick.isEmpty ? author : '$author · @$nick')
-                          : '@$nick',
-                      style: const TextStyle(
-                        color: Colors.lightBlueAccent,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ),
-              if (reply != null) _quote(reply, mine),
-              ...attachments.map((a) => _attachment(a, mine)),
-              if (message.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
+    final bubble = GestureDetector(
+      onLongPress: () => _showMessageMenu(m),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        constraints: BoxConstraints(
+          maxWidth: MediaQuery.of(context).size.width * (mine ? 0.82 : 0.72),
+        ),
+        decoration: BoxDecoration(
+          color: mine ? Colors.white : panel,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!mine && (author.isNotEmpty || nick.isNotEmpty))
+              GestureDetector(
+                onTap: () => _openAuthorProfile(m),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
                   child: Text(
-                    message,
-                    style: TextStyle(color: fg, height: 1.35),
-                  ),
-                ),
-              if (reactionsOn.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    children: reactionsOn
-                        .map((r) => _reactionBadge(m, r, mine))
-                        .toList(),
-                  ),
-                ),
-              if (when != null || truthy(m['edited']))
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 3),
-                    child: Text(
-                      [
-                        if (when != null) hhmm(when),
-                        if (truthy(m['edited'])) 'изменено',
-                      ].join(' · '),
-                      style: TextStyle(color: subtle, fontSize: 10),
+                    author.isNotEmpty
+                        ? (nick.isEmpty ? author : '$author · @$nick')
+                        : '@$nick',
+                    style: const TextStyle(
+                      color: Colors.lightBlueAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-            ],
-          ),
+              ),
+            if (reply != null) _quote(reply, mine),
+            ...attachments.map((a) => _attachment(a, mine)),
+            if (message.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  message,
+                  style: TextStyle(color: fg, height: 1.35),
+                ),
+              ),
+            if (reactionsOn.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  children: reactionsOn
+                      .map((r) => _reactionBadge(m, r, mine))
+                      .toList(),
+                ),
+              ),
+            if (when != null || truthy(m['edited']))
+              Align(
+                alignment: Alignment.centerRight,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    [
+                      if (when != null) hhmm(when),
+                      if (truthy(m['edited'])) 'изменено',
+                    ].join(' · '),
+                    style: TextStyle(color: subtle, fontSize: 10),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
+
+    final peerAvatar = avatarUrl(m);
+    final showAvatar =
+        !mine && (author.isNotEmpty || nick.isNotEmpty || peerAvatar != null);
+    Widget row;
+    if (showAvatar) {
+      row = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          GestureDetector(
+            onTap: () => _openAuthorProfile(m),
+            child: avatar(
+              author.isNotEmpty ? author : nick,
+              radius: 16,
+              fontSize: 13,
+              url: peerAvatar,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(child: bubble),
+        ],
+      );
+    } else {
+      row = Align(
+        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+        child: bubble,
+      );
+    }
+    return Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
   }
 
   Widget _reactionBadge(
@@ -1009,12 +1109,15 @@ class _ChatScreenState extends State<ChatScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (who.isNotEmpty || nick.isNotEmpty)
-            Text(
-              nick.isEmpty ? who : '@$nick',
-              style: TextStyle(
-                color: mine ? Colors.black87 : Colors.lightBlueAccent,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
+            GestureDetector(
+              onTap: () => _openAuthorProfile(r),
+              child: Text(
+                nick.isEmpty ? who : '@$nick',
+                style: TextStyle(
+                  color: mine ? Colors.black87 : Colors.lightBlueAccent,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           Text(

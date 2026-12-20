@@ -296,6 +296,9 @@ class _PublicProfileState extends State<PublicProfile> {
           circleId: circleId.isNotEmpty && circleId != '0' ? circleId : 0,
           recipientId: circleId.isNotEmpty && circleId != '0' ? null : id,
           title: name.isEmpty ? nick : name,
+          peerNickname: nick.isEmpty ? null : nick,
+          peerName: name.isEmpty ? nick : name,
+          peerAvatar: avatarUrl(u),
         ),
       ),
     );

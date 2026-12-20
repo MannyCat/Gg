@@ -290,10 +290,22 @@ class _CirclesTabState extends State<CirclesTab> {
     if (changed == true && mounted) _load(reset: true);
   }
 
+  void _openProfile(String nickname) {
+    if (nickname.isEmpty) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => PublicProfile(nickname: nickname)),
+    );
+  }
+
   Widget _dialogTile(Map<String, dynamic> d) {
     final id = text(d, ['id']);
     final title = _titleOf(d);
     final last = asMap(d['last_message']);
+    final nick = text(d, ['nickname'],
+        text(asMap(d['user']), ['nickname']));
+    final personal = truthy(d['personal']) || truthy(last['personal']);
+    final peerAvatar = avatarUrl(d);
     var preview = text(last, ['message']);
     if (preview.isEmpty && attachmentMaps(last['attachments']).isNotEmpty) {
       preview = 'Вложение';
@@ -309,7 +321,12 @@ class _CirclesTabState extends State<CirclesTab> {
         borderRadius: BorderRadius.circular(16),
       ),
       child: ListTile(
-        leading: avatar(title, radius: 22, url: avatarUrl(d)),
+        leading: GestureDetector(
+          onTap: personal && nick.isNotEmpty
+              ? () => _openProfile(nick)
+              : null,
+          child: avatar(title, radius: 22, url: peerAvatar),
+        ),
         title: Row(
           children: [
             if (pinned)
@@ -369,6 +386,9 @@ class _CirclesTabState extends State<CirclesTab> {
                     builder: (_) => ChatScreen(
                       circleId: id,
                       title: title,
+                      peerNickname: personal ? nick : null,
+                      peerName: personal ? title : null,
+                      peerAvatar: personal ? peerAvatar : null,
                     ),
                   ),
                 );
