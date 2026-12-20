@@ -169,24 +169,35 @@ Flutter 3.50.3 / Dart 3.14.3, сценарий как в CI:
   56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:EE:B8:22:FC:23:
   F6:B2:13:E4:FC:02:C7:ED:E0:53. В манифесте APK есть
   REQUEST_INSTALL_PACKAGES и FileProvider neo.updates.
-- GitHub Actions (MannyCat/Gg): сборка 0.9.0 запускается после пуша в
-  main; результат и SHA-256 APK релиза будут добавлены после публикации.
-  История: 0.8.2 опубликован (run 50558886794), 0.8.1 - run 50538615923.
+- GitHub Actions (MannyCat/Gg): run 50561573761 (workflow_dispatch с
+  publish_release) успешен, все шаги зелёные, включая Apply in-app
+  update installer, анализ, сборку APK и публикацию релиза.
+  Опубликован релиз v0.9.0 с ассетом grustnogram-neo-0.9.0.apk
+  (54 496 665 байт, SHA-256
+  473c45ae935452cf087cc099329d9da00436ce26f55ac04c6a416ddc155f06cd,
+  versionCode 11, versionName 0.9.0, minSdk 24, targetSdk 36; в
+  манифесте REQUEST_INSTALL_PACKAGES и FileProvider neo.updates).
+  Анонимный GET /repos/MannyCat/Gg/releases/latest возвращает v0.9.0;
+  в libapp.so всех ABI зашит репозиторий MannyCat/Gg; в APK 10 PNG
+  иконок. Заметки релиза обновлены через API. История: 0.8.2
+  опубликован (run 50558886794), 0.8.1 - run 50538615923.
 На телефоне и на живом аккаунте версия 0.9.0 не запускалась: загрузка
-и установка APK через системный установщик, реальные запросы к серверу,
-новые аватарки и переходы в профиль пока не проверены на устройстве.
-Проверены только локальная сборка, манифест APK и потоковая загрузка
-релиза v0.8.2 (без запуска установщика).
+APK с прогресс-баром, выдача разрешения установщику и открытие
+системного установщика, реальные запросы к серверу, аватарки и переходы
+в профиль пока не проверены на устройстве. Проверены локальная сборка,
+манифест APK и потоковая загрузка релиза v0.8.2 (без установщика).
 
 APK:
 Репозиторий: https://github.com/MannyCat/Gg
 Последний релиз: https://github.com/MannyCat/Gg/releases/tag/v0.9.0
-Сборка - GitHub Actions (workflow Build Grustnogram Neo APK),
-Flutter закреплён на 3.50.3, артефакт grustnogram-neo-0.9.0-apk,
-релиз на GitHub - v0.9.0. Готовые файлы сохраняются в папке releases
-проекта (не в git): releases/grustnogram-neo-0.9.0.apk,
-grustnogram_neo_0.9.0_source.zip, SHA256SUMS.txt (там же остались
-0.8.2, 0.8.1, 0.8.0 и 0.7.0). Для публикации следующей версии (0.9.1+12):
-поднять version в pubspec.yaml и neoVersion/neoBuild в
-lib/app_info.dart, отправить в main и запустить workflow с
-publish_release=true (или пуш тега v0.9.1).
+Сборка - GitHub Actions (run 50561573761, workflow Build Grustnogram
+Neo APK), Flutter закреплён на 3.50.3, артефакт
+grustnogram-neo-0.9.0-apk, релиз на GitHub - v0.9.0
+(grustnogram-neo-0.9.0.apk, 54 496 665 байт, SHA-256
+473c45ae935452cf087cc099329d9da00436ce26f55ac04c6a416ddc155f06cd).
+Готовые файлы сохраняются в папке releases проекта (не в git):
+releases/grustnogram-neo-0.9.0.apk, grustnogram_neo_0.9.0_source.zip,
+SHA256SUMS.txt (там же остались 0.8.2, 0.8.1, 0.8.0 и 0.7.0). Для
+публикации следующей версии (0.9.1+12): поднять version в pubspec.yaml
+и neoVersion/neoBuild в lib/app_info.dart, отправить в main и запустить
+workflow с publish_release=true (или пуш тега v0.9.1).
