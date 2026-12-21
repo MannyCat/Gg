@@ -315,6 +315,27 @@ class Api {
     return _decode(response);
   }
 
+  /// POST/PUT/PATCH с телом multipart/form-data на msg-хосте (как сайт
+  /// отправляет сообщения: в том числе вложения `attachments[0][type]`).
+  static Future<Map<String, dynamic>> _msgMultipart(
+    String path,
+    Map<String, Object?> fields, {
+    String method = 'POST',
+  }) async {
+    final req = http.MultipartRequest(method, Uri.parse('$msgBase$path'));
+    req.headers['accept'] = 'application/json';
+    req.headers['user-agent'] = _agent;
+    final token = await storage.read(key: 'access_token');
+    if (token != null && token.isNotEmpty) req.headers['access-token'] = token;
+    fields.forEach((key, value) {
+      if (value != null) req.fields[key] = value.toString();
+    });
+    final streamed = await req.send().timeout(_timeout);
+    final response = await http.Response.fromStream(streamed);
+    debugPrint('[api] $method /$path (multipart) -> ${response.statusCode}');
+    return _decode(response);
+  }
+
   /// Загрузка файла на media.grustnogram.ru.
   static Future<Map<String, dynamic>> _upload(
     String url,
@@ -339,6 +360,7 @@ class Api {
       throw ApiException('Сессия завершена. Войдите снова.',
           status: 401, unauthorized: true);
     }
+    final file = imageUploadInfo(bytes, filename);
     final req = http.MultipartRequest('POST', Uri.parse(url));
     req.headers.addAll({
       'accept': 'application/json, text/plain, */*',
@@ -348,12 +370,109 @@ class Api {
     req.files.add(http.MultipartFile.fromBytes(
       'file',
       bytes,
-      filename: filename,
+      filename: file.filename,
+      contentType: file.contentType,
     ));
     final streamed = await req.send().timeout(_uploadTimeout);
     final response = await http.Response.fromStream(streamed);
     debugPrint('[upload] ${Uri.parse(url).path} -> ${response.statusCode}');
     return _decode(response);
+  }
+
+  /// MIME-тип и имя файла для загрузки изображения.
+  ///
+  /// `MultipartFile.fromBytes` по умолчанию отправляет
+  /// `application/octet-stream`; сервер загрузки, как и браузер, ждёт
+  /// `image/*` и правильное расширение. Тип определяется по сигнатуре
+  /// байтов, расширение — по нему же (или по имени, если сигнатуры нет).
+  static ({http.MediaType contentType, String filename}) imageUploadInfo(
+    List<int> bytes,
+    String filename,
+  ) {
+    final sniffed = _sniffImageExt(bytes);
+    final nameExt = _extOf(filename);
+    final ext = sniffed ?? nameExt;
+    final type = _imageMime(ext) ?? http.MediaType('application', 'octet-stream');
+
+    var name = filename.trim().replaceAll('\\', '/');
+    final slash = name.lastIndexOf('/');
+    if (slash >= 0) name = name.substring(slash + 1);
+    if (name.isEmpty) name = 'photo';
+    if (sniffed != null) {
+      final dot = name.lastIndexOf('.');
+      if (dot > 0) name = name.substring(0, dot);
+      name = '$name.${sniffed == 'jpeg' ? 'jpg' : sniffed}';
+    }
+    return (contentType: type, filename: name);
+  }
+
+  static bool _startsWith(List<int> bytes, List<int> sig) {
+    if (bytes.length < sig.length) return false;
+    for (var i = 0; i < sig.length; i++) {
+      if (bytes[i] != sig[i]) return false;
+    }
+    return true;
+  }
+
+  static bool _asciiAt(List<int> bytes, int offset, String text) {
+    if (bytes.length < offset + text.length) return false;
+    for (var i = 0; i < text.length; i++) {
+      if (bytes[offset + i] != text.codeUnitAt(i)) return false;
+    }
+    return true;
+  }
+
+  static String? _sniffImageExt(List<int> bytes) {
+    if (_startsWith(bytes, const [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) {
+      return 'png';
+    }
+    if (_startsWith(bytes, const [0xFF, 0xD8, 0xFF])) return 'jpeg';
+    if (_asciiAt(bytes, 0, 'GIF87a') || _asciiAt(bytes, 0, 'GIF89a')) {
+      return 'gif';
+    }
+    if (_asciiAt(bytes, 0, 'RIFF') && _asciiAt(bytes, 8, 'WEBP')) return 'webp';
+    if (_startsWith(bytes, const [0x42, 0x4D])) return 'bmp';
+    if (_asciiAt(bytes, 4, 'ftyp')) {
+      for (final brand in const ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1']) {
+        if (_asciiAt(bytes, 8, brand)) return 'heic';
+      }
+    }
+    return null;
+  }
+
+  static String? _extOf(String filename) {
+    final name = filename.replaceAll('\\', '/').split('/').last;
+    final dot = name.lastIndexOf('.');
+    if (dot < 0 || dot == name.length - 1) return null;
+    return name.substring(dot + 1).toLowerCase();
+  }
+
+  static http.MediaType? _imageMime(String? ext) {
+    switch (ext) {
+      case 'jpg':
+      case 'jpeg':
+        return http.MediaType('image', 'jpeg');
+      case 'png':
+        return http.MediaType('image', 'png');
+      case 'gif':
+        return http.MediaType('image', 'gif');
+      case 'webp':
+        return http.MediaType('image', 'webp');
+      case 'bmp':
+        return http.MediaType('image', 'bmp');
+      case 'heic':
+      case 'heif':
+        return http.MediaType('image', 'heic');
+    }
+    return null;
+  }
+
+  static String _mediaUrl(dynamic raw) {
+    final url = raw is String ? raw.trim() : '';
+    if (url.isEmpty) return '';
+    if (url.startsWith('//')) return 'https:$url';
+    if (url.startsWith('/')) return 'https://media.grustnogram.ru$url';
+    return url;
   }
 
   static dynamic payload(Map<String, dynamic> response) =>
@@ -947,8 +1066,8 @@ class Api {
         if (value != null) form['$prefix[$key]'] = value;
       });
     }
-    final response = await _msg('/circles/${_seg(target)}/messages',
-        method: 'POST', form: form);
+    final response = await _msgMultipart('/circles/${_seg(target)}/messages',
+        form);
     // Возвращаем весь ответ: сайт берёт id нового диалога из id_circle
     // на верхнем уровне, а не из data.
     return response;
@@ -986,22 +1105,23 @@ class Api {
   /// POST media/cors.php — возвращает URL загруженного фото.
   static Future<String> uploadPhoto(XFile photo) async {
     final response = await _upload(media, photo);
-    final data = payload(response);
-    if (data is! String || data.isEmpty) {
+    final url = _mediaUrl(payload(response));
+    if (url.isEmpty) {
       throw ApiException('Сервис загрузки не вернул ссылку на фото.');
     }
-    return data;
+    return url;
   }
 
   /// POST media/cors_msg.php — возвращает `{url, h, w}` для вложения чата.
   static Future<Map<String, dynamic>> uploadMessagePhoto(XFile photo) async {
     final response = await _upload(mediaMsg, photo);
     final data = payload(response);
-    if (data is! String || data.isEmpty) {
+    final url = _mediaUrl(data);
+    if (url.isEmpty) {
       throw ApiException('Сервис загрузки не вернул ссылку на изображение.');
     }
     return {
-      'url': data,
+      'url': url,
       'h': response['h'],
       'w': response['w'],
     };
@@ -1014,11 +1134,12 @@ class Api {
   }) async {
     final response = await _uploadBytes(mediaMsg, bytes, filename);
     final data = payload(response);
-    if (data is! String || data.isEmpty) {
+    final url = _mediaUrl(data);
+    if (url.isEmpty) {
       throw ApiException('Сервис загрузки не вернул ссылку на изображение.');
     }
     return {
-      'url': data,
+      'url': url,
       'h': response['h'],
       'w': response['w'],
     };

@@ -1,8 +1,13 @@
-# Grustnogram Neo 0.10.0
+# Grustnogram Neo 0.10.1
 
 Неофициальный независимый Android-клиент Grustnogram на Flutter. Это отдельный нативный интерфейс, не WebView.
 
-Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний релиз: [Grustnogram Neo 0.10.0](https://github.com/MannyCat/Gg/releases/tag/v0.10.0).
+Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний релиз: [Grustnogram Neo 0.10.1](https://github.com/MannyCat/Gg/releases/tag/v0.10.1).
+
+## Что нового в 0.10.1
+
+- **Изображения снова отправляются.** Раньше фото уходило на сервер загрузки как `application/octet-stream`, а сообщение с вложением — обычной urlencoded-формой. Теперь, как и браузер на сайте, файл отправляется с настоящим MIME-типом (`image/jpeg`, `image/png` и т. д., тип определяется по сигнатуре байтов и расширению), а сообщения — через `multipart/form-data` с полями `attachments[0][type]`, `attachments[0][url]`, `attachments[0][h]`, `attachments[0][w]`. Это касается и обычных фото в чате, и стикеров VK, и загрузки фото в публикации/аватарки.
+- **Относительные ссылки на загруженные файлы.** Если сервер вернул путь без домена, он дополняется до `https://media.grustnogram.ru/...`.
 
 ## Что нового в 0.10.0
 
@@ -101,11 +106,12 @@
 
 Собранные файлы лежат в папке `releases`:
 
-- `grustnogram-neo-0.10.0.apk` — release-сборка из GitHub Actions (56 184 065 байт, SHA-256 `c00e96d7c10590e7b5be0b7910eb7e9e85131e5c314fb76fde4fa12cc4a7a536`), подписана постоянным ключом проекта; этот же файл прикреплён к [релизу v0.10.0](https://github.com/MannyCat/Gg/releases/tag/v0.10.0);
-- `grustnogram_neo_0.10.0_source.zip` — исходники проекта без папки `releases`;
+- `grustnogram-neo-0.10.1.apk` — release-сборка (56 184 105 байт, SHA-256 `1dffa4fd04e607a2c4687b22ad3093ef0c045ba2f114e1a6f1fcff1dd4ce6ea8`), подписана постоянным ключом проекта; этот же файл прикрепляется к релизу v0.10.1;
+- `grustnogram_neo_0.10.1_source.zip` — исходники проекта без папки `releases`;
+- `grustnogram-neo-0.10.0.apk` — предыдущая release-сборка из GitHub Actions (56 184 065 байт, SHA-256 `c00e96d7c10590e7b5be0b7910eb7e9e85131e5c314fb76fde4fa12cc4a7a536`), прикреплена к [релизу v0.10.0](https://github.com/MannyCat/Gg/releases/tag/v0.10.0); `grustnogram_neo_0.10.0_source.zip` — её исходники;
 - `grustnogram-neo-0.9.0.apk` (54 496 665 байт, SHA-256 `473c45ae935452cf087cc099329d9da00436ce26f55ac04c6a416ddc155f06cd`), `grustnogram_neo_0.9.0_source.zip` — предыдущая версия 0.9.0 с загрузкой APK внутри приложения;
 - `grustnogram-neo-0.8.2.apk` (54 233 869 байт, SHA-256 `25cbf9693a484b8a3693b05e3fa2550053ebfa00d758b391453ed47f8491cbf0`), `grustnogram_neo_0.8.2_source.zip`, `grustnogram-neo-0.8.1.apk` (54 233 841 байт, SHA-256 `55b8875bbc3e5fda03fe2d5c92a9e3e927e7e520805378314495278d7261b4db`), `grustnogram-neo-0.8.0.apk` и `grustnogram_neo_0.8.0_source.zip` — предыдущие версии 0.8.x;
-- `grustnogram-neo-0.7.0.apk` и `grustnogram_neo_0.7.0_source.zip` — старая версия (подписана отладочным ключом, поэтому 0.8.x, 0.9.0 и 0.10.0 ставятся только после её удаления);
+- `grustnogram-neo-0.7.0.apk` и `grustnogram_neo_0.7.0_source.zip` — старая версия (подписана отладочным ключом, поэтому 0.8.x, 0.9.0, 0.10.0 и 0.10.1 ставятся только после её удаления);
 - `SHA256SUMS.txt` — контрольные суммы.
 
 Папку `releases` не нужно загружать в GitHub: браузер не принимает файлы больше 25 МБ, а APK собирается в Actions заново; в git она исключена через `.gitignore`.
@@ -119,15 +125,15 @@
 3. Откройте вкладку **Actions** и разрешите GitHub Actions, если появится запрос.
 4. Выберите **Build Grustnogram Neo APK** → **Run workflow**. Для обычной сборки `publish_release` оставьте выключенным; чтобы сразу опубликовать релиз для обновлений — включите.
 5. Дождитесь завершения сборки. Зелёная галочка означает, что анализ и компиляция прошли.
-6. Откройте запуск workflow, прокрутите до **Artifacts** и скачайте `grustnogram-neo-0.10.0-apk` (имя меняется вместе с версией).
+6. Откройте запуск workflow, прокрутите до **Artifacts** и скачайте `grustnogram-neo-0.10.1-apk` (имя меняется вместе с версией).
 7. Распакуйте ZIP и установите `app-release.apk` либо нажмите в шаге публикации релиза — APK появится в **Releases** и станет доступен как обновление в приложении.
 
 Если сборка красная, откройте её, скопируйте последние 30–50 строк ошибки и пришлите — по ним можно исправить сборку.
 
 ## Статус
 
-Версия 0.5.0 была собрана и запущена на телефоне (вход и загрузка сообщений чата работали). Версия 0.10.0 проверена локально на Flutter 3.50.3 (Dart 3.14.3) по сценарию CI: `flutter analyze --no-fatal-infos --no-fatal-warnings` — 0 ошибок и 0 предупреждений (только 18 info об устаревании `package:flutter/material.dart` — новая политика Flutter, в CI info не считаются ошибкой), 11 тестов (3 — версии и разбор релиза GitHub, 4 — ID/ссылки и каталог стикеров VK, 2 — панель выбора стикеров VK, 2 — отрисовка SVG-реакций сайта через `flutter_svg`) пройдены. Реальное скачивание PNG VK проверено: стикер `12676` — 143 189 байт, `8000` — 30 943 байт, несуществующий `999999` — HTTP 404. `flutter build apk --release` — APK собран (56 184 109 байт, versionCode 12, versionName 0.10.0, minSdk 24, targetSdk 36, подпись `CN=Grustnogram Neo`, SHA-256 `56:6B:63:…:E0:53`; в манифесте `REQUEST_INSTALL_PACKAGES` и `FileProvider` `ru.grustnogramneo.grustnogram_neo.neo.updates`). CI закреплён на Flutter 3.50.3.
+Версия 0.5.0 была собрана и запущена на телефоне (вход и загрузка сообщений чата работали). Версия 0.10.1 проверена локально на Flutter 3.50.3 (Dart 3.14.3) по сценарию CI: `flutter analyze --no-fatal-infos --no-fatal-warnings` — 0 ошибок и 0 предупреждений (только 18 info об устаревании `package:flutter/material.dart` в исходниках проекта — новая политика Flutter, в CI info не считаются ошибкой), 16 тестов (3 — версии и разбор релиза GitHub, 4 — ID/ссылки и каталог стикеров VK, 2 — панель выбора стикеров VK, 2 — отрисовка SVG-реакций сайта через `flutter_svg`, 5 — определение MIME-типа и имени файла при загрузке изображений) пройдены. Реальное скачивание PNG VK проверено: стикер `12676` — 143 189 байт, `8000` — 30 943 байт, несуществующий `999999` — HTTP 404. `flutter build apk --release` — APK собран (56 184 105 байт, versionCode 13, versionName 0.10.1, minSdk 24, targetSdk 36, подпись `CN=Grustnogram Neo`, SHA-256 `56:6B:63:…:E0:53`; в манифесте `REQUEST_INSTALL_PACKAGES` и `FileProvider` `ru.grustnogramneo.grustnogram_neo.neo.updates`). CI закреплён на Flutter 3.50.3.
 
-Сборка 0.10.0 в GitHub Actions прошла успешно: [run 50735445403](https://github.com/MannyCat/Gg/actions/runs/50735445403), все шаги зелёные (анализ, сборка APK и публикация релиза). Опубликован [GitHub Release v0.10.0](https://github.com/MannyCat/Gg/releases/tag/v0.10.0) с ассетом `grustnogram-neo-0.10.0.apk` (56 184 065 байт, SHA-256 `c00e96d7c10590e7b5be0b7910eb7e9e85131e5c314fb76fde4fa12cc4a7a536`, versionCode 12, versionName 0.10.0, minSdk 24, targetSdk 36, подпись `CN=Grustnogram Neo`, SHA-256 `56:6B:63:…:E0:53`; в манифесте `REQUEST_INSTALL_PACKAGES` и `FileProvider` `ru.grustnogramneo.grustnogram_neo.neo.updates`). Анонимный запрос к `https://api.github.com/repos/MannyCat/Gg/releases/latest` без токена возвращает `v0.10.0` — проверка обновлений в приложении увидит его без авторизации. Текст релиза обновлён на русском через API.
+Версия 0.10.0 опубликована в GitHub Releases: [run 50735445403](https://github.com/MannyCat/Gg/actions/runs/50735445403), все шаги зелёные, [GitHub Release v0.10.0](https://github.com/MannyCat/Gg/releases/tag/v0.10.0) с ассетом `grustnogram-neo-0.10.0.apk` (56 184 065 байт, versionCode 12). Публикация 0.10.1 выполняется тем же workflow с `publish_release=true` после отправки изменений в `main`.
 
-На телефоне и на живом аккаунте версия 0.10.0 не запускалась: отправка стикера VK через `cors_msg.php` не проверена на реальном диалоге. Локально проверены скачивание PNG с `vk.com`, парсер ID/ссылок, отрисовка SVG-реакций, анализ, тесты и release-сборка. Предыдущие версии 0.8.0–0.9.0 (аватарки и переходы в профиль из чатов, удлинённый NEO-прелоадер, загрузка APK и установка через системный установщик) опубликованы там же в Releases.
+На телефоне и на живом аккаунте версия 0.10.1 не запускалась: исправление отправки изображений проверено анализом, тестами и сверкой с запросами сайта, но не реальной загрузкой фото в диалог. Локально проверены скачивание PNG с `vk.com`, парсер ID/ссылок, отрисовка SVG-реакций, определение MIME/имени файлов, анализ, тесты и release-сборка. Предыдущие версии 0.8.0–0.10.0 (аватарки и переходы в профиль из чатов, удлинённый NEO-прелоадер, загрузка APK и установка через системный установщик, стикеры VK и SVG-реакции) опубликованы там же в Releases.
