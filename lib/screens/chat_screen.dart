@@ -6,8 +6,11 @@ import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../util.dart';
+import '../vk_stickers.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/neo_loader.dart';
+import '../widgets/reaction_image.dart';
+import '../widgets/vk_sticker_sheet.dart';
 import 'profile_screen.dart';
 
 /// Переписка: личный чат или сообщения кружка (msg.grustnogram.ru).
@@ -266,7 +269,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickImage() async {
-    if (uploading || sending) return;
+    if (uploading || sending || sendingSticker != null) return;
     try {
       final photo = await ImagePicker().pickImage(
         source: ImageSource.gallery,
@@ -331,7 +334,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _send() async {
-    if (sending || uploading) return;
+    if (sending || uploading || sendingSticker != null) return;
     final body = input.text.trim();
     final attachments = <Map<String, Object?>>[];
     if (pendingImage != null) attachments.add(Map<String, Object?>.from(pendingImage!));
@@ -366,6 +369,56 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() => showStickers = false);
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => sendingSticker = null);
+    }
+  }
+
+  Future<void> _openVkStickers() async {
+    if (sending || uploading || sendingSticker != null) return;
+    FocusScope.of(context).unfocus();
+    final id = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: panel,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => const VkStickerSheet(),
+    );
+    if (id == null || !mounted) return;
+    await _sendVkSticker(id);
+  }
+
+  Future<void> _sendVkSticker(int id) async {
+    if (sendingSticker != null || sending || uploading) return;
+    if (pendingImage != null) {
+      snack(context, 'Сначала отправьте фото или уберите его из вложения.');
+      return;
+    }
+    setState(() => sendingSticker = 'vk:$id');
+    try {
+      final bytes = await VkStickers.fetchPng(id);
+      final data = await Api.uploadMessagePhotoBytes(
+        bytes,
+        filename: 'vk_sticker_$id.png',
+      );
+      final url = text(data, ['url']);
+      if (url.isEmpty) {
+        throw ApiException('Сервис загрузки не вернул ссылку на стикер.');
+      }
+      final body = input.text.trim();
+      final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
+      await _dispatch(body, [
+        {'type': 'img', 'url': url, 'h': data['h'], 'w': data['w']},
+      ], replyTo: replyTarget);
+      if (!mounted) return;
+      input.clear();
+      setState(() => replyTo = null);
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'Не удалось отправить стикер VK: ${cleanError(e)}');
+      }
     } finally {
       if (mounted) setState(() => sendingSticker = null);
     }
@@ -714,16 +767,11 @@ class _ChatScreenState extends State<ChatScreen> {
                           color: soft,
                           borderRadius: BorderRadius.circular(12),
                         ),
-                        child: url.isEmpty
-                            ? const Icon(Icons.emoji_emotions_outlined,
-                                color: muted)
-                            : Image.network(
-                                url,
-                                fit: BoxFit.contain,
-                                errorBuilder: (_, __, ___) => const Icon(
-                                    Icons.broken_image_outlined,
-                                    color: muted),
-                              ),
+                        child: ReactionImage(
+                          url,
+                          fallback: const Icon(Icons.emoji_emotions_outlined,
+                              color: muted),
+                        ),
                       ),
                     );
                   }).toList(),
@@ -1066,11 +1114,11 @@ class _ChatScreenState extends State<ChatScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (url.isNotEmpty)
-              Image.network(
+              ReactionImage(
                 url,
                 width: 18,
                 height: 18,
-                errorBuilder: (_, __, ___) => Icon(
+                fallback: Icon(
                   Icons.emoji_emotions_outlined,
                   size: 16,
                   color: mine ? Colors.black54 : muted,
@@ -1144,12 +1192,11 @@ class _ChatScreenState extends State<ChatScreen> {
       if (url.isEmpty) return const SizedBox.shrink();
       return Padding(
         padding: const EdgeInsets.only(top: 4, bottom: 2),
-        child: Image.network(
+        child: ReactionImage(
           url,
           width: 54,
           height: 54,
-          fit: BoxFit.contain,
-          errorBuilder: (_, __, ___) => Icon(
+          fallback: Icon(
             Icons.emoji_emotions_outlined,
             color: mine ? Colors.black54 : muted,
           ),
@@ -1226,15 +1273,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _composer() {
     final reply = replyTo;
+    final busySticker = sendingSticker != null;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          8,
-          6,
-          4,
-          MediaQuery.of(context).viewInsets.bottom + 6,
-        ),
+        padding: const EdgeInsets.fromLTRB(8, 6, 4, 6),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1245,7 +1288,9 @@ class _ChatScreenState extends State<ChatScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 IconButton(
-                  onPressed: uploading || sending ? null : _pickImage,
+                  onPressed: uploading || sending || busySticker
+                      ? null
+                      : _pickImage,
                   icon: uploading
                       ? const SizedBox(
                           width: 18,
@@ -1262,6 +1307,30 @@ class _ChatScreenState extends State<ChatScreen> {
                         : Icons.emoji_emotions_outlined,
                   ),
                 ),
+                IconButton(
+                  tooltip: 'Стикеры VK',
+                  onPressed: sending || uploading || busySticker
+                      ? null
+                      : _openVkStickers,
+                  icon: Container(
+                    width: 24,
+                    height: 24,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0077FF),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: const Text(
+                      'VK',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.4,
+                      ),
+                    ),
+                  ),
+                ),
                 Expanded(
                   child: TextField(
                     controller: input,
@@ -1272,8 +1341,10 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
                 IconButton(
-                  onPressed: sending || uploading ? null : _send,
-                  icon: sending
+                  onPressed: sending || uploading || busySticker
+                      ? null
+                      : _send,
+                  icon: sending || busySticker
                       ? const SizedBox(
                           width: 18,
                           height: 18,
@@ -1408,10 +1479,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       ),
                     )
-                  : Image.network(
+                  : ReactionImage(
                       url,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const Icon(
+                      fallback: const Icon(
                         Icons.emoji_emotions_outlined,
                         color: muted,
                       ),

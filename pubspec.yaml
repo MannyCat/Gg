@@ -1,7 +1,7 @@
 name: grustnogram_neo
 description: Independent premium Android client for Grustnogram.
 publish_to: 'none'
-version: 0.9.0+11
+version: 0.10.0+12
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:
@@ -9,6 +9,7 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   http: ^1.2.2
+  flutter_svg: ^2.2.0
   flutter_secure_storage: ^9.2.2
   image_picker: ^1.1.2
   google_fonts: ^6.2.1

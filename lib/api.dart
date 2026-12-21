@@ -320,6 +320,20 @@ class Api {
     String url,
     XFile file,
   ) async {
+    final bytes = await file.readAsBytes();
+    return _uploadBytes(
+      url,
+      bytes,
+      file.name.isEmpty ? 'photo.jpg' : file.name,
+    );
+  }
+
+  /// Загрузка готовых байтов изображения на media.grustnogram.ru.
+  static Future<Map<String, dynamic>> _uploadBytes(
+    String url,
+    List<int> bytes,
+    String filename,
+  ) async {
     final token = await storage.read(key: 'access_token');
     if (token == null || token.isEmpty) {
       throw ApiException('Сессия завершена. Войдите снова.',
@@ -331,11 +345,10 @@ class Api {
       'user-agent': _agent,
       'access-token': token,
     });
-    final bytes = await file.readAsBytes();
     req.files.add(http.MultipartFile.fromBytes(
       'file',
       bytes,
-      filename: file.name.isEmpty ? 'photo.jpg' : file.name,
+      filename: filename,
     ));
     final streamed = await req.send().timeout(_uploadTimeout);
     final response = await http.Response.fromStream(streamed);
@@ -983,6 +996,23 @@ class Api {
   /// POST media/cors_msg.php — возвращает `{url, h, w}` для вложения чата.
   static Future<Map<String, dynamic>> uploadMessagePhoto(XFile photo) async {
     final response = await _upload(mediaMsg, photo);
+    final data = payload(response);
+    if (data is! String || data.isEmpty) {
+      throw ApiException('Сервис загрузки не вернул ссылку на изображение.');
+    }
+    return {
+      'url': data,
+      'h': response['h'],
+      'w': response['w'],
+    };
+  }
+
+  /// POST media/cors_msg.php с готовыми байтами (например, стикером VK).
+  static Future<Map<String, dynamic>> uploadMessagePhotoBytes(
+    List<int> bytes, {
+    String filename = 'image.png',
+  }) async {
+    final response = await _uploadBytes(mediaMsg, bytes, filename);
     final data = payload(response);
     if (data is! String || data.isEmpty) {
       throw ApiException('Сервис загрузки не вернул ссылку на изображение.');
