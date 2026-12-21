@@ -230,16 +230,18 @@ Flutter 3.50.3 / Dart 3.14.3, сценарий как в CI:
   56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:EE:B8:22:FC:23:
   F6:B2:13:E4:FC:02:C7:ED:E0:53. В манифесте APK есть
   REQUEST_INSTALL_PACKAGES и FileProvider neo.updates.
-- GitHub Actions (MannyCat/Gg): для 0.10.0 run 50735445403
-  (workflow_dispatch с publish_release=true, head 024f6853) успешен, все
-  шаги зелёные, включая анализ, сборку APK и публикацию релиза.
-  Опубликован релиз v0.10.0 с ассетом grustnogram-neo-0.10.0.apk
-  (56 184 065 байт, SHA-256
-  c00e96d7c10590e7b5be0b7910eb7e9e85131e5c314fb76fde4fa12cc4a7a536,
-  versionCode 12, versionName 0.10.0). Публикация 0.10.1 ещё не
-  выполнялась: нужен свежий PAT для отправки в main и запуска workflow с
-  publish_release=true. История: 0.9.0 - run 50561573761,
-  0.8.2 - run 50558886794, 0.8.1 - run 50538615923.
+- GitHub Actions (MannyCat/Gg): для 0.10.1 run 50738125317
+  (workflow_dispatch с publish_release=true, head fac15fb7ed) успешен,
+  все шаги зелёные, включая анализ, сборку APK и публикацию релиза.
+  Опубликован релиз v0.10.1 (id 490762327) с ассетом
+  grustnogram-neo-0.10.1.apk (56 200 445 байт, SHA-256
+  320a9b19a1ceb011e03eed7b6a2c942d2d4d1cc283743135dc3f326a3f7783c9,
+  versionCode 13, versionName 0.10.1, minSdk 24, targetSdk 36, подпись
+  CN=Grustnogram Neo, SHA-256 56:6B:63:...:E0:53), текст релиза обновлён
+  на русском через API. Локальная сборка отличалась размером (56 184 105
+  байт, SHA-256 1dffa4fd...); в releases лежит CI-копия. История: 0.10.0
+  - run 50735445403, 0.9.0 - run 50561573761, 0.8.2 - run 50558886794,
+  0.8.1 - run 50538615923.
 На телефоне и на живом аккаунте версия 0.10.1 не запускалась: исправление
 отправки изображений (MIME-тип файла и multipart-форма сообщения)
 проверено анализом, тестами и сверкой с запросами сайта, но не реальной
@@ -251,13 +253,17 @@ APK с прогресс-баром и системный установщик н
 
 APK:
 Репозиторий: https://github.com/MannyCat/Gg
-Последний опубликованный релиз: https://github.com/MannyCat/Gg/releases/tag/v0.10.0
-Локальная release-сборка 0.10.1 (workflow Build Grustnogram Neo APK,
-Flutter закреплён на 3.50.3): 56 184 105 байт, SHA-256
-1dffa4fd04e607a2c4687b22ad3093ef0c045ba2f114e1a6f1fcff1dd4ce6ea8.
-Публикация 0.10.1: отправить изменения в main и запустить workflow с
-publish_release=true (или пуш тега v0.10.1); workflow проверит версию
-и прикрепит grustnogram-neo-0.10.1.apk к релизу v0.10.1.
+Последний опубликованный релиз: https://github.com/MannyCat/Gg/releases/tag/v0.10.1
+Релиз 0.10.1 (workflow Build Grustnogram Neo APK, run 50738125317,
+Flutter 3.50.3): https://github.com/MannyCat/Gg/releases/download/v0.10.1/grustnogram-neo-0.10.1.apk
+- 56 200 445 байт, SHA-256
+320a9b19a1ceb011e03eed7b6a2c942d2d4d1cc283743135dc3f326a3f7783c9,
+versionCode 13, versionName 0.10.1, minSdk 24, targetSdk 36, подпись
+CN=Grustnogram Neo (SHA-256 56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:EE:B8:22:FC:23:F6:B2:13:E4:FC:02:C7:ED:E0:53).
+Локальная сборка 0.10.1 отличалась: 56 184 105 байт, SHA-256
+1dffa4fd04e607a2c4687b22ad3093ef0c045ba2f114e1a6f1fcff1dd4ce6ea8
+(в releases сохранена CI-копия, совпадающая с ассетом релиза). Анонимный
+GET /repos/MannyCat/Gg/releases/latest возвращает v0.10.1.
 Готовые файлы сохраняются в папке releases проекта (не в git):
 releases/grustnogram-neo-0.10.1.apk, grustnogram_neo_0.10.1_source.zip,
 grustnogram-neo-0.10.0.apk, grustnogram_neo_0.10.0_source.zip,
