@@ -299,6 +299,7 @@ class _PublicProfileState extends State<PublicProfile> {
           peerNickname: nick.isEmpty ? null : nick,
           peerName: name.isEmpty ? nick : name,
           peerAvatar: avatarUrl(u),
+          onlineLabel: onlineCount(u) > 0 ? 'в сети' : null,
         ),
       ),
     );

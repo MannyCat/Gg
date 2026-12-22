@@ -1,4 +1,44 @@
-Grustnogram Neo 0.10.2
+Grustnogram Neo 0.11.0
+
+ЧТО НОВОГО В 0.11.0:
+- Онлайн в беседах: сервер в ответе GET /dialogs отдаёт поле online
+  (число участников в сети) и users (всего участников). Сайт показывает
+  online в плитке беседы; теперь приложение тоже:
+  * у личной беседы при online > 0 на аватаре зелёная точка и подпись
+    «в сети»;
+  * у кружка зелёная точка на аватаре, счётчик «N онлайн» и общее
+    число участников;
+  * в карточке кружка (CircleScreen) и в шапке чата кружка показывается
+    «N онлайн»; ChatScreen периодически обновляет это через
+    GET /circles/{id}, если сервер возвращает поле online;
+  * в списке участников кружка (CircleUsersSheet) сохраняются поля
+    обёртки (role, online, last_seen), онлайн-участники отмечаются
+    зелёной точкой и поднимаются вверх. Если сервер не отдаёт online
+    для участников, список выглядит как раньше.
+  Утилита onlineCount() в lib/util.dart понимает online/online_count/
+  users_online как число, список или bool.
+- Редактирование бесед: форма CircleEditScreen уже была, но из вкладки
+  «Беседы» она была недоступна — тап по беседе сразу открывал чат.
+  Теперь:
+  * у кружка в списке бесед появилось меню (⋮): «Информация о беседе»
+    (CircleScreen), «Участники» и «Редактировать беседу» (только
+    владельцу: user_role == 0 и in_circle). Перед открытием формы
+    запрашивается полная карточка Api.circle(id), чтобы сохранение не
+    затёрло поля, которых нет в краткой карточке списка бесед;
+  * в шапке чата кружка добавлена кнопка «О беседе» — открывает
+    CircleScreen, где владелец может редактировать кружок, смотреть
+    заявки, участников и настройки;
+  * личные беседы меню не получают: редактировать там нечего.
+- Версия поднята до 0.11.0+15 (versionCode 15, neoVersion 0.11.0).
+- Проверки: flutter analyze --no-fatal-infos --no-fatal-warnings —
+  0 ошибок/предупреждений (20 info), flutter test — 16/16.
+- Локальная сборка 0.11.0+15: 56 216 933 байт, SHA-256
+  28b43c4406321f1a0d201d743c7387097584211ea118af816d64c224b4e7af55,
+  versionCode 15, versionName 0.11.0, minSdk 24, targetSdk 36, подпись
+  CN=Grustnogram Neo (SHA-256 56:6B:63:...:E0:53). В GitHub Releases
+  0.11.0 ещё не опубликована: нужен PAT для запуска workflow
+  с publish_release=true. На устройстве 0.11.0 не проверялась (adb
+  не видит телефон).
 
 ЧТО НОВОГО В 0.10.2:
 - Исправлена отправка фото и стикеров VK в чате: сервер сохраняет
@@ -308,10 +348,18 @@ CN=Grustnogram Neo (SHA-256 56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:E
 22200fef2162fc7a95676e9f4ad9efbd04a67bfd8f292446a86ec894a9786d45
 (в releases сохранена CI-копия, совпадающая с ассетом релиза). Анонимный
 GET /repos/MannyCat/Gg/releases/latest возвращает v0.10.2.
+Локальная сборка 0.11.0+15 (ещё не в releases и не в GitHub Releases):
+56 216 933 байт, SHA-256
+28b43c4406321f1a0d201d743c7387097584211ea118af816d64c224b4e7af55,
+versionCode 15, versionName 0.11.0, minSdk 24, targetSdk 36, подпись
+CN=Grustnogram Neo (SHA-256 56:6B:63:...:E0:53); путь:
+C:\Users\catlm\AppData\Local\Temp\opencode\neo_build\build\app\outputs\flutter-apk\app-release.apk.
 Готовые файлы сохраняются в папке releases проекта (не в git):
 releases/grustnogram-neo-0.10.2.apk, grustnogram_neo_0.10.2_source.zip,
 grustnogram-neo-0.10.1.apk, grustnogram_neo_0.10.1_source.zip,
 SHA256SUMS.txt (там же остались 0.10.0, 0.9.0, 0.8.2, 0.8.1, 0.8.0 и
-0.7.0). Для следующей версии (0.10.3+15): поднять version в pubspec.yaml
-и neoVersion/neoBuild в lib/app_info.dart, отправить в main и запустить
-workflow с publish_release=true (или пуш тега v0.10.3).
+0.7.0). Для публикации 0.11.0: отправить изменения в main и запустить
+workflow с publish_release=true (или пуш тега v0.11.0). Для следующей
+версии (0.11.1+16): поднять version в pubspec.yaml и neoVersion/neoBuild
+в lib/app_info.dart, отправить в main и запустить workflow с
+publish_release=true (или пуш тега v0.11.1).

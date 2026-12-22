@@ -24,6 +24,9 @@ class ChatScreen extends StatefulWidget {
     this.peerNickname,
     this.peerName,
     this.peerAvatar,
+    this.circleChat = false,
+    this.onlineLabel,
+    this.onOpenCircle,
   });
 
   final Object circleId;
@@ -35,6 +38,12 @@ class ChatScreen extends StatefulWidget {
   final String? peerNickname;
   final String? peerName;
   final String? peerAvatar;
+
+  /// Это чат кружка, а не личная переписка: в шапке можно показать
+  /// «N онлайн» и открыть карточку беседы с редактированием.
+  final bool circleChat;
+  final String? onlineLabel;
+  final VoidCallback? onOpenCircle;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -63,15 +72,19 @@ class _ChatScreenState extends State<ChatScreen> {
   bool loadedOlder = false;
   bool hasMore = false;
   bool showStickers = false;
+  bool loadingInfo = false;
   String? sendingSticker;
+  String? _onlineLabel;
 
   @override
   void initState() {
     super.initState();
     _circleId = widget.circleId;
     _recipientId = widget.recipientId;
+    _onlineLabel = widget.onlineLabel;
     _loadMe();
     _loadFirst();
+    if (widget.circleChat) _loadCircleInfo();
     // Автообновление раз в 10 секунд, пока открыт чат.
     timer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted && !sending && !_isZero(_circleId)) {
@@ -98,6 +111,23 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) setState(() {});
     } catch (_) {
       // Без своего id опираемся на поле my у сообщений.
+    }
+  }
+
+  Future<void> _loadCircleInfo() async {
+    if (!widget.circleChat || _isZero(_circleId) || loadingInfo) return;
+    loadingInfo = true;
+    try {
+      final c = await Api.circle(_circleId);
+      if (!mounted) return;
+      if (pick(c, ['online', 'online_count', 'users_online']) != null) {
+        final n = onlineCount(c);
+        setState(() => _onlineLabel = n > 0 ? '$n онлайн' : null);
+      }
+    } catch (_) {
+      // Карточка недоступна — оставляем подпись из списка бесед.
+    } finally {
+      loadingInfo = false;
     }
   }
 
@@ -154,6 +184,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _refresh({bool silent = false}) async {
     if (_isZero(_circleId)) return;
+    if (widget.circleChat) _loadCircleInfo();
     try {
       final raw = await Api.circleMessages(_circleId, limit: 50);
       if (!mounted) return;
@@ -824,8 +855,25 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _appBarTitle() {
     final nick = widget.peerNickname ?? '';
+    final online = _onlineLabel ?? '';
     if (nick.isEmpty) {
-      return Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          if (online.isNotEmpty)
+            Text(
+              online,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFF4CD964),
+                fontSize: 11,
+              ),
+            ),
+        ],
+      );
     }
     final label = (widget.peerName ?? widget.title).trim();
     return InkWell(
@@ -850,10 +898,13 @@ class _ChatScreenState extends State<ChatScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                   Text(
-                    '@$nick',
+                    online.isEmpty ? '@$nick' : '@$nick · $online',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: muted, fontSize: 11),
+                    style: TextStyle(
+                      color: online.isEmpty ? muted : const Color(0xFF4CD964),
+                      fontSize: 11,
+                    ),
                   ),
                 ],
               ),
@@ -940,6 +991,12 @@ class _ChatScreenState extends State<ChatScreen> {
       appBar: AppBar(
         title: _appBarTitle(),
         actions: [
+          if (widget.onOpenCircle != null)
+            IconButton(
+              onPressed: widget.onOpenCircle,
+              icon: const Icon(Icons.info_outline_rounded),
+              tooltip: 'О беседе',
+            ),
           IconButton(
             onPressed: () => _refresh(),
             icon: const Icon(Icons.refresh_rounded),

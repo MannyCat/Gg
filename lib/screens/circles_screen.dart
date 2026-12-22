@@ -298,6 +298,47 @@ class _CirclesTabState extends State<CirclesTab> {
     );
   }
 
+  int _usersCount(Map<String, dynamic> m) {
+    final raw = m['users'];
+    if (raw is List) return raw.length;
+    return int.tryParse('${raw ?? ''}') ?? 0;
+  }
+
+  Future<void> _dialogAction(Map<String, dynamic> d, String action) async {
+    final id = text(d, ['id']);
+    if (id.isEmpty) return;
+    if (action == 'info') {
+      await _openCircle(d);
+      return;
+    }
+    if (action == 'members') {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: panel,
+        builder: (_) => CircleUsersSheet(circleId: id),
+      );
+      return;
+    }
+    if (action == 'edit') {
+      try {
+        // В списке бесед приходит краткая карточка; для формы нужны
+        // все поля кружка, иначе сохранение затёрло бы описание и теги.
+        final full = await Api.circle(id);
+        if (!mounted) return;
+        final ok = await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => CircleEditScreen(circleId: id, initial: full),
+          ),
+        );
+        if (ok == true && mounted) _load(reset: true);
+      } catch (e) {
+        if (mounted) snack(context, cleanError(e));
+      }
+    }
+  }
+
   Widget _dialogTile(Map<String, dynamic> d) {
     final id = text(d, ['id']);
     final title = _titleOf(d);
@@ -306,6 +347,9 @@ class _CirclesTabState extends State<CirclesTab> {
         text(asMap(d['user']), ['nickname']));
     final personal = truthy(d['personal']) || truthy(last['personal']);
     final peerAvatar = avatarUrl(d);
+    final online = onlineCount(d);
+    final users = _usersCount(d);
+    final owner = _isOwner(d);
     var preview = text(last, ['message']);
     if (preview.isEmpty && attachmentMaps(last['attachments']).isNotEmpty) {
       preview = 'Вложение';
@@ -314,6 +358,42 @@ class _CirclesTabState extends State<CirclesTab> {
         pick(last, ['created_at', 'time', 'date']));
     final unread = int.tryParse(text(d, ['new_msg_count'])) ?? 0;
     final pinned = truthy(d['pinned']);
+    final onlineLabel = online <= 0
+        ? null
+        : personal
+            ? 'в сети'
+            : '$online онлайн';
+    final badges = <Widget>[
+      if (onlineLabel != null) _OnlineBadge(text: onlineLabel),
+      if (!personal && users > 0)
+        _MiniBadge(icon: Icons.people_outline, text: '$users'),
+    ];
+    final subtitle = (preview.isEmpty && badges.isEmpty)
+        ? null
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (preview.isNotEmpty)
+                Text(
+                  preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: unread > 0 ? Colors.white70 : muted,
+                    fontWeight: unread > 0 ? FontWeight.w700 : FontWeight.normal,
+                  ),
+                ),
+              if (badges.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(top: preview.isEmpty ? 0 : 4),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 2,
+                    children: badges,
+                  ),
+                ),
+            ],
+          );
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
@@ -325,7 +405,7 @@ class _CirclesTabState extends State<CirclesTab> {
           onTap: personal && nick.isNotEmpty
               ? () => _openProfile(nick)
               : null,
-          child: avatar(title, radius: 22, url: peerAvatar),
+          child: _avatarOnline(title, url: peerAvatar, online: online > 0),
         ),
         title: Row(
           children: [
@@ -339,41 +419,61 @@ class _CirclesTabState extends State<CirclesTab> {
             ),
           ],
         ),
-        subtitle: preview.isEmpty
-            ? null
-            : Text(
-                preview,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: unread > 0 ? Colors.white70 : muted,
-                  fontWeight: unread > 0 ? FontWeight.w700 : FontWeight.normal,
-                ),
-              ),
-        trailing: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
+        subtitle: subtitle,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            if (when != null)
-              Text(timeAgo(when),
-                  style: const TextStyle(color: Colors.white38, fontSize: 10)),
-            if (unread > 0)
-              Container(
-                margin: const EdgeInsets.only(top: 4),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  unread > 99 ? '99+' : '$unread',
-                  style: const TextStyle(
-                    color: Colors.black,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
+            Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (when != null)
+                  Text(timeAgo(when),
+                      style:
+                          const TextStyle(color: Colors.white38, fontSize: 10)),
+                if (unread > 0)
+                  Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      unread > 99 ? '99+' : '$unread',
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
-                ),
+              ],
+            ),
+            if (!personal)
+              PopupMenuButton<String>(
+                padding: EdgeInsets.zero,
+                iconSize: 18,
+                tooltip: 'Действия с беседой',
+                color: panel,
+                onSelected: (value) => _dialogAction(d, value),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                    value: 'info',
+                    child: Text('Информация о беседе'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'members',
+                    child: Text('Участники'),
+                  ),
+                  if (owner)
+                    const PopupMenuItem(
+                      value: 'edit',
+                      child: Text('Редактировать беседу'),
+                    ),
+                ],
+                icon: const Icon(Icons.more_vert_rounded, color: muted),
               ),
           ],
         ),
@@ -389,6 +489,9 @@ class _CirclesTabState extends State<CirclesTab> {
                       peerNickname: personal ? nick : null,
                       peerName: personal ? title : null,
                       peerAvatar: personal ? peerAvatar : null,
+                      circleChat: !personal,
+                      onlineLabel: onlineLabel,
+                      onOpenCircle: personal ? null : () => _openCircle(d),
                     ),
                   ),
                 );
@@ -476,6 +579,63 @@ class _MiniBadge extends StatelessWidget {
           Text(text, style: const TextStyle(fontSize: 10, color: muted)),
         ],
       );
+}
+
+class _OnlineBadge extends StatelessWidget {
+  const _OnlineBadge({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: const BoxDecoration(
+              color: Color(0xFF4CD964),
+              shape: BoxShape.circle,
+            ),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: const TextStyle(fontSize: 10, color: Color(0xFF4CD964)),
+          ),
+        ],
+      );
+}
+
+/// Аватар с зелёной точкой, если собеседник или участник сейчас в сети.
+Widget _avatarOnline(
+  String label, {
+  double radius = 22,
+  double? fontSize,
+  String? url,
+  required bool online,
+}) {
+  final child = avatar(label, radius: radius, fontSize: fontSize, url: url);
+  if (!online) return child;
+  return Stack(
+    clipBehavior: Clip.none,
+    children: [
+      child,
+      Positioned(
+        right: 0,
+        bottom: 0,
+        child: Container(
+          width: radius * 0.5,
+          height: radius * 0.5,
+          decoration: BoxDecoration(
+            color: const Color(0xFF4CD964),
+            shape: BoxShape.circle,
+            border: Border.all(color: panel, width: 2),
+          ),
+        ),
+      ),
+    ],
+  );
 }
 
 bool _isOwner(Map<String, dynamic> c) {
@@ -739,10 +899,17 @@ class _CircleScreenState extends State<CircleScreen> {
   }
 
   Future<void> _openChat(String title) async {
+    final c = circle;
+    final online = c == null ? 0 : onlineCount(c);
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => ChatScreen(circleId: widget.circleId, title: title),
+        builder: (_) => ChatScreen(
+          circleId: widget.circleId,
+          title: title,
+          circleChat: true,
+          onlineLabel: online > 0 ? '$online онлайн' : null,
+        ),
       ),
     );
     if (mounted) _load();
@@ -832,6 +999,7 @@ class _CircleScreenState extends State<CircleScreen> {
     final inCircle = truthy(c['in_circle']);
     final requested = truthy(c['request_sent']);
     final owner = _isOwner(c);
+    final online = onlineCount(c);
     final usersRaw = c['users'];
     final usersCount = usersRaw is List ? usersRaw.length : (int.tryParse('${usersRaw ?? ''}') ?? 0);
     final requestsCount = int.tryParse(text(c, ['requests_count'])) ?? 0;
@@ -872,6 +1040,7 @@ class _CircleScreenState extends State<CircleScreen> {
                 _MiniBadge(
                     icon: Icons.people_outline,
                     text: '$usersCount ${plural(usersCount, 'участник', 'участника', 'участников')}'),
+              if (online > 0) _OnlineBadge(text: '$online онлайн'),
               if (owner)
                 const _MiniBadge(icon: Icons.star_outline_rounded, text: 'вы владелец'),
             ],
@@ -1615,10 +1784,35 @@ class _CircleUsersSheetState extends State<CircleUsersSheet> {
     try {
       final raw = await Api.circleUsers(widget.circleId, limit: 100);
       if (!mounted) return;
-      setState(() => users = raw
-          .whereType<Map>()
-          .map((item) => asMap(item['user'] is Map ? item['user'] : item))
-          .toList());
+      final list = raw.whereType<Map>().map((item) {
+        final wrapper = asMap(item);
+        final user =
+            asMap(wrapper['user'] is Map ? wrapper['user'] : wrapper);
+        final merged = <String, dynamic>{...wrapper, ...user};
+        // role и online обычно лежат рядом с user, а не внутри него.
+        for (final key in [
+          'role',
+          'online',
+          'online_count',
+          'users_online',
+          'last_seen',
+          'last_activity',
+        ]) {
+          if (wrapper[key] != null) merged[key] = wrapper[key];
+        }
+        return merged;
+      }).toList();
+      final hasOnline = list.any(
+          (u) => pick(u, ['online', 'online_count', 'users_online']) != null);
+      if (hasOnline) {
+        final online = list.where((u) => onlineCount(u) > 0).toList();
+        final rest = list.where((u) => onlineCount(u) <= 0).toList();
+        list
+          ..clear()
+          ..addAll(online)
+          ..addAll(rest);
+      }
+      setState(() => users = list);
     } catch (e) {
       if (mounted) setState(() => error = cleanError(e));
     } finally {
@@ -1651,12 +1845,25 @@ class _CircleUsersSheetState extends State<CircleUsersSheet> {
           final u = users[i];
           final nick = text(u, ['nickname']);
           final name = text(u, ['name'], nick.isEmpty ? 'Участник' : nick);
+          final online = onlineCount(u) > 0;
+          final sub = <Widget>[
+            if (nick.isNotEmpty)
+              Text('@$nick', style: const TextStyle(color: muted)),
+            if (online)
+              const Padding(
+                padding: EdgeInsets.only(top: 2),
+                child: _OnlineBadge(text: 'в сети'),
+              ),
+          ];
           return ListTile(
-            leading: avatar(name, url: avatarUrl(u)),
+            leading: _avatarOnline(name, url: avatarUrl(u), online: online),
             title: Text(name),
-            subtitle: nick.isEmpty
+            subtitle: sub.isEmpty
                 ? null
-                : Text('@$nick', style: const TextStyle(color: muted)),
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: sub,
+                  ),
             onTap: nick.isEmpty
                 ? null
                 : () {

@@ -57,6 +57,16 @@ String text(Map m, List<String> keys, [String fallback = '']) =>
 bool truthy(dynamic v) =>
     v == true || v == 1 || v == '1' || v == 'true' || v == 'True';
 
+/// Сколько участников беседы сейчас в сети. Сервер отдаёт это поле
+/// как число (`online`), иногда как список — поддерживаем оба варианта.
+int onlineCount(Map m) {
+  final raw = pick(m, ['online', 'online_count', 'users_online']);
+  if (raw is List) return raw.length;
+  if (raw is num) return raw.toInt();
+  if (raw is bool) return raw ? 1 : 0;
+  return int.tryParse('${raw ?? ''}') ?? 0;
+}
+
 Map<String, dynamic> asMap(dynamic v) =>
     v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
 
