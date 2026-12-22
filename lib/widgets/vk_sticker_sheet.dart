@@ -197,10 +197,11 @@ class _VkStickerSheetState extends State<VkStickerSheet> {
   }
 
   Widget _packGrid(double height) {
-    if (_currentPack == null) {
+    final pack = _currentPack;
+    if (pack == null) {
       return const SizedBox.shrink();
     }
-    final ids = _currentPack.ids.toList();
+    final ids = pack.ids.toList();
     return SizedBox(
       height: height,
       child: GridView.builder(
