@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -9,9 +10,11 @@ import '../util.dart';
 import '../vk_stickers.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/neo_loader.dart';
+import '../widgets/post_card.dart';
 import '../widgets/reaction_image.dart';
 import '../widgets/vk_sticker_sheet.dart';
 import 'profile_screen.dart';
+import 'secrets_screen.dart';
 
 /// Переписка: личный чат или сообщения кружка (msg.grustnogram.ru).
 /// Для нового личного чата circleId = 0 и передаётся recipientId.
@@ -52,6 +55,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   final input = TextEditingController();
   final scroll = ScrollController();
+  final Map<String, GlobalKey> _messageKeys = {};
   Timer? timer;
 
   late Object _circleId;
@@ -441,8 +445,10 @@ class _ChatScreenState extends State<ChatScreen> {
       final body = input.text.trim();
       final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
       await _dispatch(body, [
-        {'type': 'img', 'url': url, 'h': data['h'], 'w': data['w']},
+        {'type': 'img', 'url': url, 'h': data['h'], 'w': data['w'], 'vk_sticker_id': '$id'},
       ], replyTo: replyTarget);
+      // Сохраняем в недавние
+      await saveRecentSticker(id);
       if (!mounted) return;
       input.clear();
       setState(() => replyTo = null);
@@ -522,6 +528,77 @@ class _ChatScreenState extends State<ChatScreen> {
     final nick = widget.peerNickname;
     if (nick == null || nick.isEmpty) return;
     _openProfile(nick);
+  }
+
+  GlobalKey _messageKey(String id) =>
+      _messageKeys.putIfAbsent(id, () => GlobalKey());
+
+  Future<void> _jumpToMessage(String id) async {
+    if (id.isEmpty || id == '0') return;
+    var index = items.indexWhere((m) => _idOf(m) == id);
+    var tries = 0;
+    while (index < 0 && hasMore && !loadingMore && tries < 6) {
+      tries++;
+      final before = items.length;
+      await _loadMore();
+      if (!mounted) return;
+      index = items.indexWhere((m) => _idOf(m) == id);
+      if (index < 0 && items.length == before) break;
+    }
+    if (!mounted) return;
+    if (index < 0) {
+      snack(context, 'Сообщение не найдено среди загруженных.');
+      return;
+    }
+    await _revealMessage(id, index);
+  }
+
+  Future<void> _revealMessage(String id, int index) async {
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final ctx = _messageKeys[id]?.currentContext;
+      if (ctx != null) {
+        await Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 260),
+          curve: Curves.easeOutCubic,
+          alignment: 0.35,
+        );
+        return;
+      }
+      if (!scroll.hasClients) return;
+      final built = <MapEntry<int, double>>[];
+      for (final e in _messageKeys.entries) {
+        final c = e.value.currentContext;
+        if (c == null) continue;
+        final i = items.indexWhere((m) => _idOf(m) == e.key);
+        if (i < 0) continue;
+        final box = c.findRenderObject();
+        if (box is! RenderBox || !box.attached) continue;
+        final viewport = RenderAbstractViewport.maybeOf(box);
+        if (viewport == null) continue;
+        built.add(MapEntry(i, viewport.getOffsetToReveal(box, 0.0).offset));
+      }
+      built.sort((a, b) => a.key.compareTo(b.key));
+      final pos = scroll.position;
+      double target;
+      if (built.length >= 2 && built.last.key > built.first.key) {
+        final first = built.first;
+        final last = built.last;
+        final h = (last.value - first.value) / (last.key - first.key);
+        target = first.value + (index - first.key) * h;
+      } else if (built.length == 1) {
+        final m = built.first;
+        target = m.value + (index - m.key) * 60.0;
+      } else {
+        target = items.length <= 1
+            ? 0.0
+            : pos.maxScrollExtent * index / (items.length - 1);
+      }
+      scroll.jumpTo(
+          target.clamp(pos.minScrollExtent, pos.maxScrollExtent).toDouble());
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
   }
 
   // ---------- действия с сообщениями ----------
@@ -975,12 +1052,16 @@ class _ChatScreenState extends State<ChatScreen> {
             final prev = index > 1
                 ? parseTime(items[index - 2]['created_at'])
                 : null;
-            return Column(
-              children: [
-                if (t != null && (prev == null || !sameDay(t, prev)))
-                  _dayChip(t),
-                _bubble(m, t),
-              ],
+            final mid = _idOf(m);
+            return KeyedSubtree(
+              key: mid.isEmpty ? null : _messageKey(mid),
+              child: Column(
+                children: [
+                  if (t != null && (prev == null || !sameDay(t, prev)))
+                    _dayChip(t),
+                  _bubble(m, t),
+                ],
+              ),
             );
           },
         ),
@@ -1080,7 +1161,16 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
               ),
-            if (reply != null) _quote(reply, mine),
+            if (reply != null)
+              _quote(
+                reply,
+                mine,
+                onTap: () {
+                  final rid = text(m, ['reply_to']);
+                  _jumpToMessage(
+                      rid.isNotEmpty && rid != '0' ? rid : text(reply, ['id']));
+                },
+              ),
             ...attachments.map((a) => _attachment(a, mine)),
             if (message.isNotEmpty)
               Padding(
@@ -1198,43 +1288,48 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _quote(Map<String, dynamic> r, bool mine) {
+  Widget _quote(Map<String, dynamic> r, bool mine,
+      {required VoidCallback onTap}) {
     final who = _author(r);
     final nick = _authorNick(r);
     final body = text(r, ['message', 'text']);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 6),
-      padding: const EdgeInsets.only(left: 8),
-      decoration: BoxDecoration(
-        border: Border(
-          left: BorderSide(color: mine ? Colors.black45 : muted, width: 2),
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.only(left: 8),
+        decoration: BoxDecoration(
+          border: Border(
+            left: BorderSide(color: mine ? Colors.black45 : muted, width: 2),
+          ),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (who.isNotEmpty || nick.isNotEmpty)
-            GestureDetector(
-              onTap: () => _openAuthorProfile(r),
-              child: Text(
-                nick.isEmpty ? who : '@$nick',
-                style: TextStyle(
-                  color: mine ? Colors.black87 : Colors.lightBlueAccent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (who.isNotEmpty || nick.isNotEmpty)
+              GestureDetector(
+                onTap: () => _openAuthorProfile(r),
+                child: Text(
+                  nick.isEmpty ? who : '@$nick',
+                  style: TextStyle(
+                    color: mine ? Colors.black87 : Colors.lightBlueAccent,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
+            Text(
+              body.isEmpty ? 'Вложение' : body,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: mine ? Colors.black54 : Colors.white60,
+                fontSize: 12,
+              ),
             ),
-          Text(
-            body.isEmpty ? 'Вложение' : body,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: mine ? Colors.black54 : Colors.white60,
-              fontSize: 12,
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1260,7 +1355,43 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
+    if (type == 'post' || type == 'secret') {
+      return _forwardedCard(a, type, mine);
+    }
     final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']);
+    // VK-стикеры отображаем с тёмным фоном и скруглением
+    final vkStickerId = text(a, ['vk_sticker_id']);
+    if (url != null && vkStickerId.isNotEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: GestureDetector(
+          onTap: () => ImageViewer.open(context, url),
+          child: Container(
+            width: 160,
+            height: 160,
+            decoration: BoxDecoration(
+              color: mine ? Colors.black12 : Colors.white10,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: Image.network(
+                url,
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => Container(
+                  width: 160,
+                  height: 160,
+                  color: const Color(0xFF202020),
+                  child: const Center(
+                    child: Icon(Icons.broken_image_outlined, color: muted),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     if (url != null && (type == 'img' || type.isEmpty || looksLikeImage(url))) {
       return Padding(
         padding: const EdgeInsets.only(top: 6),
@@ -1285,13 +1416,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
-    final label = type == 'post'
-        ? 'Публикация'
-        : type == 'secret'
-            ? 'Секрет'
-            : type == 'audio'
-                ? 'Аудио'
-                : 'Вложение';
+    final label = type == 'audio' ? 'Аудио' : 'Вложение';
     final target = url ?? text(a, ['url', 'link', 'text']);
     return InkWell(
       onTap: target.isEmpty
@@ -1306,11 +1431,7 @@ class _ChatScreenState extends State<ChatScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              type == 'post'
-                  ? Icons.article_outlined
-                  : type == 'secret'
-                      ? Icons.lock_outline
-                      : Icons.attach_file_rounded,
+              Icons.attach_file_rounded,
               size: 17,
               color: mine ? Colors.black54 : muted,
             ),
@@ -1323,6 +1444,170 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  String _forwardedSlug(
+      Map<String, dynamic> a, Map<String, dynamic> data, String type) {
+    var slug = text(data, ['url']);
+    if (slug.isEmpty) {
+      final direct = text(a, ['url', 'link']);
+      if (direct.isNotEmpty && !direct.startsWith('http')) slug = direct;
+    }
+    if (slug.isEmpty) {
+      final link = text(a, ['url', 'link']);
+      if (link.startsWith('http')) {
+        final marker = type == 'secret' ? '/s/' : '/p/';
+        final idx = link.indexOf(marker);
+        if (idx >= 0) {
+          slug = link
+              .substring(idx + marker.length)
+              .split('?')
+              .first
+              .split('#')
+              .first
+              .replaceAll(RegExp(r'/+$'), '');
+        }
+      }
+    }
+    return slug;
+  }
+
+  Widget _forwardedCard(Map<String, dynamic> a, String type, bool mine) {
+    final isPost = type == 'post';
+    final data = asMap(a['data']);
+    final label = isPost ? 'Публикация' : 'Секрет';
+    final snippet = isPost
+        ? text(data, ['text', 'message', 'title', 'caption'])
+        : text(data, ['secret', 'text', 'message', 'title']);
+    final user = asMap(data['user']);
+    final nick = text(user, ['nickname'], text(data, ['nickname']));
+    final thumb = isPost && data.isNotEmpty ? postThumb(data) : null;
+    final slug = _forwardedSlug(a, data, type);
+    final fg = mine ? Colors.black87 : Colors.white;
+    final subtleColor = mine ? Colors.black54 : muted;
+    final accent =
+        mine ? Colors.black54 : Colors.lightBlueAccent;
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, bottom: 2),
+      child: Material(
+        color: mine ? Colors.black12 : Colors.white10,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _openForwarded(data, type, slug),
+          child: SizedBox(
+            width: 230,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isPost ? Icons.article_outlined : Icons.lock_outline,
+                        size: 15,
+                        color: subtleColor,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: subtleColor,
+                        ),
+                      ),
+                      if (nick.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '@$nick',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: subtleColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                if (thumb != null && thumb.isNotEmpty)
+                  Image.network(
+                    thumb,
+                    width: 230,
+                    height: 130,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                  ),
+                if (snippet.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 4, 10, 4),
+                    child: Text(
+                      snippet,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.35,
+                        color: fg,
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
+                  child: Text(
+                    isPost ? 'Открыть публикацию' : 'Открыть секрет',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: accent,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openForwarded(
+      Map<String, dynamic> data, String type, String slug) {
+    final initial =
+        data.isEmpty ? null : Map<String, dynamic>.from(data);
+    if (slug.isEmpty && initial == null) {
+      snack(context, 'Не удалось открыть вложение.');
+      return;
+    }
+    if (type == 'secret') {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SecretDetailScreen(
+            url: slug,
+            initial: initial,
+          ),
+        ),
+      );
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PostDetailScreen(
+          url: slug,
+          initial: initial,
+          myId: myId,
         ),
       ),
     );
