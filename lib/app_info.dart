@@ -1,10 +1,10 @@
 /// Сведения о сборке приложения.
 ///
 /// Версия должна совпадать с `version:` в `pubspec.yaml` (без суффикса `+N`).
-const String neoVersion = '0.10.1';
+const String neoVersion = '0.10.2';
 
 /// Номер сборки (суффикс `+N` в `pubspec.yaml`).
-const int neoBuild = 13;
+const int neoBuild = 14;
 
 /// Репозиторий GitHub в формате `owner/repo`, из релизов которого
 /// приложение берёт обновления. Задаётся при сборке:

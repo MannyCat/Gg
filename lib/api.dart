@@ -315,24 +315,22 @@ class Api {
     return _decode(response);
   }
 
-  /// POST/PUT/PATCH с телом multipart/form-data на msg-хосте (как сайт
-  /// отправляет сообщения: в том числе вложения `attachments[0][type]`).
-  static Future<Map<String, dynamic>> _msgMultipart(
+  /// POST JSON на msg-хост — так сайт отправляет сообщения вместе с вложениями
+  /// (`attachments`). Сервер сохраняет вложения только из JSON-тела запроса.
+  static Future<Map<String, dynamic>> _msgJson(
     String path,
-    Map<String, Object?> fields, {
-    String method = 'POST',
-  }) async {
-    final req = http.MultipartRequest(method, Uri.parse('$msgBase$path'));
+    Map<String, Object?> body,
+  ) async {
+    final req = http.Request('POST', Uri.parse('$msgBase$path'));
     req.headers['accept'] = 'application/json';
+    req.headers['content-type'] = 'application/json; charset=utf-8';
     req.headers['user-agent'] = _agent;
     final token = await storage.read(key: 'access_token');
     if (token != null && token.isNotEmpty) req.headers['access-token'] = token;
-    fields.forEach((key, value) {
-      if (value != null) req.fields[key] = value.toString();
-    });
+    req.body = jsonEncode(body);
     final streamed = await req.send().timeout(_timeout);
     final response = await http.Response.fromStream(streamed);
-    debugPrint('[api] $method /$path (multipart) -> ${response.statusCode}');
+    debugPrint('[api] POST /$path (json) -> ${response.statusCode}');
     return _decode(response);
   }
 
@@ -1052,25 +1050,20 @@ class Api {
     List<Map<String, Object?>> attachments = const [],
   }) async {
     final target = circleId is num ? circleId.toInt() : int.tryParse('$circleId') ?? 0;
-    final form = <String, Object?>{
+    final body = <String, Object?>{
       'id': target,
       'message': text,
       'reply_to': replyTo,
       'my': 1,
       'id_user': recipientId ?? 0,
+      'reply_msg': <String, Object?>{},
+      'attachments': attachments,
+      'reactions': <Object?>[],
       'created_at': DateTime.now().millisecondsSinceEpoch ~/ 1000,
     };
-    for (var i = 0; i < attachments.length; i++) {
-      final prefix = 'attachments[$i]';
-      attachments[i].forEach((key, value) {
-        if (value != null) form['$prefix[$key]'] = value;
-      });
-    }
-    final response = await _msgMultipart('/circles/${_seg(target)}/messages',
-        form);
     // Возвращаем весь ответ: сайт берёт id нового диалога из id_circle
     // на верхнем уровне, а не из data.
-    return response;
+    return _msgJson('/circles/${_seg(target)}/messages', body);
   }
 
   static Future<void> complaintMessage(Object id, {int type = 1}) =>

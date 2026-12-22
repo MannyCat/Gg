@@ -1,4 +1,38 @@
-Grustnogram Neo 0.10.1
+Grustnogram Neo 0.10.2
+
+ЧТО НОВОГО В 0.10.2:
+- Исправлена отправка фото и стикеров VK в чате: сервер сохраняет
+  вложения сообщения только из JSON-тела запроса. В 0.10.1 сообщение
+  уходило как multipart/form-data с полями attachments[0][type],
+  attachments[0][url], attachments[0][h], attachments[0][w]; сервер
+  отвечал 200, но сохранял сообщение с пустым attachments: [].
+- Проверено на реальном устройстве (TECNO LI6, Android 15, версия
+  0.10.1): загрузка фото на media.grustnogram.ru/cors_msg.php прошла
+  с HTTP 200 (image/png, ответ data=URL, h=1100, w=900), но после
+  POST /circles/<id>/messages (multipart) в сообщении было
+  attachments: [] и в пузыре не появлялось фото.
+- Прямыми запросами к API на тестовом кружке (создан и удалён после
+  проверки) выяснено: multipart-поля attachments[0][...],
+  urlencoded-поля attachments[0][...] и multipart-поле attachments
+  со строкой JSON сервер игнорирует (attachments: []); JSON-тело
+  запроса с массивом attachments (Content-Type: application/json,
+  а также application/json-тело с заголовком multipart/form-data,
+  как отправляет сайт через axios) сохраняет вложение
+  [{type: img, url, h, w}] и оно возвращается в GET сообщений.
+- Api.sendMessage переписан на JSON-тело (Api._msgJson вместо
+  Api._msgMultipart): id, message, reply_to, my, id_user,
+  reply_msg: {}, attachments, reactions: [], created_at. Это чинит и
+  фото из галереи, и стикеры VK (они отправляются как type=img).
+- Версия поднята до 0.10.2+14 (versionCode 14, neoVersion 0.10.2).
+- Локальная сборка 0.10.2+14: 56 184 109 байт, SHA-256
+  22200fef2162fc7a95676e9f4ad9efbd04a67bfd8f292446a86ec894a9786d45,
+  versionCode 14, versionName 0.10.2, minSdk 24, targetSdk 36, подпись
+  CN=Grustnogram Neo (SHA-256 56:6B:63:...:E0:53); flutter analyze -
+  0 ошибок/предупреждений (20 info), flutter test - 16/16 (с
+  --dart-define=GITHUB_REPO=TestOwner/TestRepo и образцом
+  site_reaction_1.svg). В GitHub Releases 0.10.2 ещё не опубликована;
+  проверка отправки фото на устройстве в 0.10.2 - после подключения
+  телефона (в этот момент adb потерял устройство).
 
 ЧТО НОВОГО В 0.10.1:
 - Исправлена отправка изображений в чате (и стикеров VK, и фото в
