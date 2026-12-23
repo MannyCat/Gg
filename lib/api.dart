@@ -1,4 +1,4 @@
-import 'dart:convert';
+﻿import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -530,6 +530,40 @@ class Api {
       throw ApiException('Сервер не вернул токен авторизации.');
     }
     await storage.write(key: 'access_token', value: token.trim());
+  }
+
+  /// Регистрация нового аккаунта.
+  static Future<dynamic> register(
+    String email,
+    String password,
+    String name,
+  ) async {
+    final response = await _call(
+      base,
+      '/auth/register',
+      method: 'POST',
+      form: {'email': email, 'password': password, 'name': name},
+      auth: false,
+    );
+    final data = payload(response);
+    final token = data is Map ? data['access_token'] : null;
+    if (token is String &&
+        token.trim().isNotEmpty &&
+        token.trim().toLowerCase() != 'null') {
+      await storage.write(key: 'access_token', value: token.trim());
+    }
+    return data;
+  }
+
+  /// Запрос на восстановление пароля.
+  static Future<dynamic> forgotPassword(String email) async {
+    return _call(
+      base,
+      '/auth/forgot-password',
+      method: 'POST',
+      form: {'email': email},
+      auth: false,
+    );
   }
 
   /// Выход: пробуем завершить сессию на сервере и в любом случае стираем токен.
@@ -1138,3 +1172,5 @@ class Api {
     };
   }
 }
+
+
