@@ -107,11 +107,21 @@ jobs:
           else
             TAG="v${VERSION}"
           fi
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<'EOF'
+          ## Что добавлено
+          - Регистрация нового аккаунта прямо в приложении.
+          - Восстановление пароля по email с экрана входа.
+
+          ## Что исправлено
+          - Улучшена стабильность и обработка ошибок при входе.
+          EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$APK" --clobber
+            gh release edit "$TAG" --title "Grustnogram Neo ${VERSION}" --notes-file "$NOTES_FILE"
           else
             gh release create "$TAG" "$APK" \
               --target "${GITHUB_SHA}" \
               --title "Grustnogram Neo ${VERSION}" \
-              --generate-notes
+              --notes-file "$NOTES_FILE"
           fi
