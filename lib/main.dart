@@ -53,8 +53,8 @@ class Gate extends StatefulWidget {
 }
 
 class _GateState extends State<Gate> {
-  /// Минимальное время показа NEO-прелоадера, чтобы глитч успел
-  /// прочитаться, а не мелькнуть одним кадром.
+  /// Минимальное время показа прелоадера, чтобы надпись «neo.»
+  /// успела прописаться ручкой, а не мелькнуть одним кадром.
   static const _minSplash = Duration(seconds: 3);
 
   bool checking = true;
@@ -103,23 +103,38 @@ class _GateState extends State<Gate> {
       child: checking
           ? const Scaffold(
               key: ValueKey('neo-splash'),
-              body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    NeoLoader(height: 150),
-                    SizedBox(height: 6),
-                    Text(
-                      'GRUSTNOGRAM NEO',
-                      style: TextStyle(
-                        fontSize: 10,
-                        letterSpacing: 4,
-                        color: muted,
-                        fontWeight: FontWeight.w700,
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Едва заметное холодное свечение в центре экрана.
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment(0, -0.08),
+                        radius: 0.62,
+                        colors: [Color(0x1227E8FF), Color(0x00090909)],
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                  Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        NeoLoader(height: 150, caption: null),
+                        SizedBox(height: 10),
+                        Text(
+                          'GRUSTNOGRAM NEO',
+                          style: TextStyle(
+                            fontSize: 10,
+                            letterSpacing: 5.2,
+                            color: Color(0x73FFFFFF),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             )
           : KeyedSubtree(
