@@ -1,61 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
-
-/// Ключ хранения списка недавно использованных стикеров.
-const _recentKey = 'vk_recent_stickers';
-
-/// Максимальное количество недавно использованных стикеров.
-const _recentMax = 20;
-
-final _storage = FlutterSecureStorage();
-
-/// Загружает список ID недавно использованных стикеров.
-Future<List<int>> recentStickers() async {
-  try {
-    final raw = await _storage.read(key: _recentKey);
-    if (raw == null || raw.trim().isEmpty || raw.trim().toLowerCase() == 'null') {
-      return [];
-    }
-    return raw
-        .trim()
-        .split(',')
-        .where((s) => s.isNotEmpty)
-        .map((s) => int.tryParse(s))
-        .whereType<int>()
-        .toList();
-  } catch (_) {
-    return [];
-  }
-}
-
-/// Сохраняет ID недавно использованного стикера.
-Future<void> saveRecentSticker(int id) async {
-  try {
-    final raw = await _storage.read(key: _recentKey);
-    final existing = <int>[];
-    if (raw != null && raw.trim().isNotEmpty && raw.trim().toLowerCase() != 'null') {
-      for (final s in raw.trim().split(',')) {
-        final n = int.tryParse(s.trim());
-        if (n != null) existing.add(n);
-      }
-    }
-    existing.remove(id);
-    existing.insert(0, id);
-    if (existing.length > _recentMax) existing.removeRange(_recentMax, existing.length);
-    await _storage.write(key: _recentKey, value: existing.join(','));
-  } catch (_) {
-    // Хранение недавних стикеров — удобство, не критично.
-  }
-}
-
-/// Очищает список недавно использованных стикеров.
-Future<void> clearRecentStickers() async {
-  try {
-    await _storage.delete(key: _recentKey);
-  } catch (_) {}
-}
 
 /// Одна подборка стикеров VK.
 ///

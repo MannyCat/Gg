@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
+import '../stickers.dart';
 import '../util.dart';
 import '../vk_stickers.dart';
 import '../widgets/image_viewer.dart';
@@ -79,6 +80,10 @@ class _ChatScreenState extends State<ChatScreen> {
   bool loadingInfo = false;
   String? sendingSticker;
   String? _onlineLabel;
+  List<int> _suggestions = [];
+  List<int> _recentSiteIds = [];
+  Map<String, int> _vkStickerUrls = {};
+  String _lastSuggestedText = '';
 
   @override
   void initState() {
@@ -86,6 +91,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _circleId = widget.circleId;
     _recipientId = widget.recipientId;
     _onlineLabel = widget.onlineLabel;
+    input.addListener(_onInputChanged);
+    _loadStickerState();
     _loadMe();
     _loadFirst();
     if (widget.circleChat) _loadCircleInfo();
@@ -100,9 +107,40 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     timer?.cancel();
+    input.removeListener(_onInputChanged);
     input.dispose();
     scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadStickerState() async {
+    final recent = await recentStickers();
+    final urls = await loadVkStickerUrls();
+    if (!mounted) return;
+    setState(() {
+      _recentSiteIds = recent
+          .where((item) => item.kind == StickerKind.site)
+          .map((item) => item.id)
+          .toList();
+      _vkStickerUrls = urls;
+    });
+  }
+
+  void _onInputChanged() {
+    final value = input.text;
+    if (value == _lastSuggestedText) return;
+    _lastSuggestedText = value;
+    final next = suggestStickerIds(value);
+    var same = next.length == _suggestions.length;
+    if (same) {
+      for (var i = 0; i < next.length; i++) {
+        if (next[i] != _suggestions[i]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (!same && mounted) setState(() => _suggestions = next);
   }
 
   bool _isZero(Object? v) =>
@@ -394,13 +432,22 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _sendSticker(Map<String, dynamic> reaction) async {
-    final id = pick(reaction, ['id', 'reaction_id', 'id_reaction']);
-    if (id == null || sendingSticker != null) return;
-    setState(() => sendingSticker = '$id');
+    final rawId = pick(reaction, ['id', 'reaction_id', 'id_reaction']);
+    if (rawId == null || sendingSticker != null) return;
+    final id = rawId is num ? rawId.toInt() : int.tryParse('$rawId');
+    setState(() => sendingSticker = 'site:$rawId');
     try {
       await _dispatch('', [
-        {'type': 'reaction', 'id_reaction': id},
+        {'type': 'reaction', 'id_reaction': rawId},
       ]);
+      if (id != null && id > 0) {
+        await rememberSticker(StickerRef.site(id));
+        if (mounted) {
+          _recentSiteIds = [id, ..._recentSiteIds.where((x) => x != id)]
+              .take(24)
+              .toList();
+        }
+      }
       if (mounted) setState(() => showStickers = false);
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
@@ -409,9 +456,15 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _sendSiteStickerById(int id) async {
+    await _sendSticker({'id': id});
+  }
+
   Future<void> _openVkStickers() async {
     if (sending || uploading || sendingSticker != null) return;
     FocusScope.of(context).unfocus();
+    await _loadReactions();
+    if (!mounted) return;
     final id = await showModalBottomSheet<int>(
       context: context,
       isScrollControlled: true,
@@ -419,13 +472,19 @@ class _ChatScreenState extends State<ChatScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
       ),
-      builder: (_) => const VkStickerSheet(),
+      builder: (_) => VkStickerSheet(
+        siteStickers: reactions,
+        onSitePick: _sendSiteStickerById,
+      ),
     );
     if (id == null || !mounted) return;
     await _sendVkSticker(id);
   }
 
-  Future<void> _sendVkSticker(int id) async {
+  Future<void> _sendSuggestedSticker(int id) =>
+      _sendVkSticker(id, withCaption: false);
+
+  Future<void> _sendVkSticker(int id, {bool withCaption = true}) async {
     if (sendingSticker != null || sending || uploading) return;
     if (pendingImage != null) {
       snack(context, 'Сначала отправьте фото или уберите его из вложения.');
@@ -442,14 +501,21 @@ class _ChatScreenState extends State<ChatScreen> {
       if (url.isEmpty) {
         throw ApiException('Сервис загрузки не вернул ссылку на стикер.');
       }
-      final body = input.text.trim();
+      final body = withCaption ? input.text.trim() : '';
       final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
       await _dispatch(body, [
-        {'type': 'img', 'url': url, 'h': data['h'], 'w': data['w'], 'vk_sticker_id': '$id'},
+        {
+          'type': 'img',
+          'url': url,
+          'h': data['h'],
+          'w': data['w'],
+          'vk_sticker_id': '$id',
+        },
       ], replyTo: replyTarget);
-      // Сохраняем в недавние
-      await saveRecentSticker(id);
+      await rememberSticker(StickerRef.vk(id));
+      await rememberVkStickerUrl(url, id);
       if (!mounted) return;
+      _vkStickerUrls = {..._vkStickerUrls, url: id};
       input.clear();
       setState(() => replyTo = null);
     } catch (e) {
@@ -1106,6 +1172,44 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
 
+  Widget _stickerOnlyImage(Map<String, dynamic> a) {
+    final type = text(a, ['type']).toLowerCase();
+    if (type == 'reaction') {
+      final rid = _reactionIdOf(a);
+      final url = text(a, ['url']).isNotEmpty
+          ? text(a, ['url'])
+          : _reactionUrlById(rid);
+      return ReactionImage(
+        url,
+        width: 132,
+        height: 132,
+        fallback: const Icon(
+          Icons.emoji_emotions_outlined,
+          color: muted,
+          size: 42,
+        ),
+      );
+    }
+    final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']) ?? '';
+    return GestureDetector(
+      onTap: url.isEmpty ? null : () => ImageViewer.open(context, url),
+      child: Image.network(
+        url,
+        width: 148,
+        height: 148,
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, __, ___) => const SizedBox(
+          width: 148,
+          height: 148,
+          child: Center(
+            child: Icon(Icons.broken_image_outlined, color: muted, size: 36),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _bubble(Map<String, dynamic> m, DateTime? when) {
     final message = text(m, ['message', 'text']);
     if (truthy(m['system'])) {
@@ -1128,6 +1232,94 @@ class _ChatScreenState extends State<ChatScreen> {
     final reactionsOn = _reactionsOn(m);
     final fg = mine ? Colors.black : Colors.white;
     final subtle = mine ? Colors.black54 : Colors.white38;
+
+    // Стикер без подписи и цитаты показываем как стикер: без пузыря,
+    // на прозрачном фоне, крупно.
+    final stickerOnly = message.trim().isEmpty &&
+        reply == null &&
+        attachments.length == 1 &&
+        _isStickerAttachment(attachments.first);
+    if (stickerOnly) {
+      final content = GestureDetector(
+        onLongPress: () => _showMessageMenu(m),
+        behavior: HitTestBehavior.opaque,
+        child: Column(
+          crossAxisAlignment:
+              mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!mine && (author.isNotEmpty || nick.isNotEmpty))
+              GestureDetector(
+                onTap: () => _openAuthorProfile(m),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 2),
+                  child: Text(
+                    author.isNotEmpty
+                        ? (nick.isEmpty ? author : '$author · @$nick')
+                        : '@$nick',
+                    style: const TextStyle(
+                      color: Colors.lightBlueAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            _stickerOnlyImage(attachments.first),
+            if (reactionsOn.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  children: reactionsOn
+                      .map((r) => _reactionBadge(m, r, false))
+                      .toList(),
+                ),
+              ),
+            if (when != null || truthy(m['edited']))
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  [
+                    if (when != null) hhmm(when),
+                    if (truthy(m['edited'])) 'изменено',
+                  ].join(' · '),
+                  style: const TextStyle(color: muted, fontSize: 10),
+                ),
+              ),
+          ],
+        ),
+      );
+      final peerAvatar = avatarUrl(m);
+      final showAvatar = !mine &&
+          (author.isNotEmpty || nick.isNotEmpty || peerAvatar != null);
+      Widget row;
+      if (showAvatar) {
+        row = Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GestureDetector(
+              onTap: () => _openAuthorProfile(m),
+              child: avatar(
+                author.isNotEmpty ? author : nick,
+                radius: 16,
+                fontSize: 13,
+                url: peerAvatar,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(child: content),
+          ],
+        );
+      } else {
+        row = Align(
+          alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+          child: content,
+        );
+      }
+      return Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
+    }
 
     final bubble = GestureDetector(
       onLongPress: () => _showMessageMenu(m),
@@ -1288,11 +1480,22 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// Короткое описание сообщения для цитаты и баннера ответа.
+  String _messagePreview(Map<String, dynamic> m) {
+    final body = text(m, ['message', 'text']);
+    if (body.isNotEmpty) return body;
+    final attachments = attachmentMaps(m['attachments']);
+    if (attachments.length == 1 && _isStickerAttachment(attachments.first)) {
+      return 'Стикер';
+    }
+    return attachments.isEmpty ? '' : 'Вложение';
+  }
+
   Widget _quote(Map<String, dynamic> r, bool mine,
       {required VoidCallback onTap}) {
     final who = _author(r);
     final nick = _authorNick(r);
-    final body = text(r, ['message', 'text']);
+    final preview = _messagePreview(r);
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
@@ -1320,7 +1523,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             Text(
-              body.isEmpty ? 'Вложение' : body,
+              preview.isEmpty ? 'Сообщение' : preview,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1332,6 +1535,18 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       ),
     );
+  }
+
+  bool _isStickerAttachment(Map<String, dynamic> a) {
+    final type = text(a, ['type']).toLowerCase();
+    if (type == 'reaction') {
+      final rid = _reactionIdOf(a);
+      return rid.isNotEmpty || text(a, ['url']).isNotEmpty;
+    }
+    if (type == 'post' || type == 'secret') return false;
+    final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']);
+    if (url == null) return false;
+    return vkStickerIdFromAttachment(a, url, urlMap: _vkStickerUrls) != null;
   }
 
   Widget _attachment(Map<String, dynamic> a, bool mine) {
@@ -1346,11 +1561,12 @@ class _ChatScreenState extends State<ChatScreen> {
         padding: const EdgeInsets.only(top: 4, bottom: 2),
         child: ReactionImage(
           url,
-          width: 54,
-          height: 54,
+          width: 112,
+          height: 112,
           fallback: Icon(
             Icons.emoji_emotions_outlined,
             color: mine ? Colors.black54 : muted,
+            size: 36,
           ),
         ),
       );
@@ -1359,33 +1575,26 @@ class _ChatScreenState extends State<ChatScreen> {
       return _forwardedCard(a, type, mine);
     }
     final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']);
-    // VK-стикеры отображаем с тёмным фоном и скруглением
-    final vkStickerId = text(a, ['vk_sticker_id']);
-    if (url != null && vkStickerId.isNotEmpty) {
+    // Стикер VK рисуем как стикер: без пузыря, рамки и тёмной подложки.
+    final vkStickerId = url == null
+        ? null
+        : vkStickerIdFromAttachment(a, url, urlMap: _vkStickerUrls);
+    if (url != null && vkStickerId != null) {
       return Padding(
-        padding: const EdgeInsets.only(top: 6),
+        padding: const EdgeInsets.only(top: 4, bottom: 2),
         child: GestureDetector(
           onTap: () => ImageViewer.open(context, url),
-          child: Container(
-            width: 160,
-            height: 160,
-            decoration: BoxDecoration(
-              color: mine ? Colors.black12 : Colors.white10,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: Image.network(
-                url,
-                fit: BoxFit.contain,
-                errorBuilder: (_, __, ___) => Container(
-                  width: 160,
-                  height: 160,
-                  color: const Color(0xFF202020),
-                  child: const Center(
-                    child: Icon(Icons.broken_image_outlined, color: muted),
-                  ),
-                ),
+          child: Image.network(
+            url,
+            width: 140,
+            height: 140,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, __, ___) => const SizedBox(
+              width: 140,
+              height: 140,
+              child: Center(
+                child: Icon(Icons.broken_image_outlined, color: muted),
               ),
             ),
           ),
@@ -1625,6 +1834,7 @@ class _ChatScreenState extends State<ChatScreen> {
           children: [
             if (reply != null) _replyBanner(reply),
             if (pendingImage != null) _pendingImageBanner(),
+            if (!showStickers && _suggestions.isNotEmpty) _suggestionsBar(),
             if (showStickers) _stickerBar(),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
@@ -1704,7 +1914,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _replyBanner(Map<String, dynamic> r) {
     final nick = _authorNick(r);
-    final body = text(r, ['message', 'text']);
+    final preview = _messagePreview(r);
     return Padding(
       padding: const EdgeInsets.only(bottom: 6, left: 6, right: 6),
       child: Row(
@@ -1714,7 +1924,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Expanded(
             child: Text(
               '${nick.isEmpty ? _author(r) : '@$nick'}: '
-              '${body.isEmpty ? 'вложение' : body}',
+              '${preview.isEmpty ? 'сообщение' : preview}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: muted, fontSize: 12),
@@ -1767,6 +1977,87 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Widget _suggestionsBar() {
+    final busy = sendingSticker != null || sending || uploading;
+    return SizedBox(
+      height: 68,
+      child: Row(
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(left: 8, right: 2),
+            child: Text(
+              'Стикеры\nпо словам',
+              style: TextStyle(color: muted, fontSize: 10, height: 1.15),
+            ),
+          ),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+              itemCount: _suggestions.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 6),
+              itemBuilder: (_, i) {
+                final id = _suggestions[i];
+                final sending = sendingSticker == 'vk:$id';
+                return InkWell(
+                  onTap: busy ? null : () => _sendSuggestedSticker(id),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Container(
+                    width: 56,
+                    padding: const EdgeInsets.all(5),
+                    decoration: BoxDecoration(
+                      color: soft,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: sending
+                        ? const Center(
+                            child: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                          )
+                        : Image.network(
+                            vkStickerUrl(id, size: 128),
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
+                            errorBuilder: (_, __, ___) => const Icon(
+                              Icons.broken_image_outlined,
+                              color: muted,
+                              size: 20,
+                            ),
+                          ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Map<String, dynamic>> _orderedSiteReactions() {
+    if (_recentSiteIds.isEmpty) return reactions;
+    final out = <Map<String, dynamic>>[];
+    final used = <String>{};
+    for (final recentId in _recentSiteIds) {
+      for (final r in reactions) {
+        final id = text(r, ['id', 'reaction_id']);
+        if (id == '$recentId' && !used.contains(id)) {
+          out.add(r);
+          used.add(id);
+          break;
+        }
+      }
+    }
+    for (final r in reactions) {
+      final id = text(r, ['id', 'reaction_id']);
+      if (!used.contains(id)) out.add(r);
+    }
+    return out;
+  }
+
   Widget _stickerBar() {
     if (loadingReactions && reactions.isEmpty) {
       return const SizedBox(
@@ -1789,18 +2080,19 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
+    final ordered = _orderedSiteReactions();
     return SizedBox(
       height: 74,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        itemCount: reactions.length,
+        itemCount: ordered.length,
         separatorBuilder: (_, __) => const SizedBox(width: 8),
         itemBuilder: (_, i) {
-          final r = reactions[i];
+          final r = ordered[i];
           final id = text(r, ['id', 'reaction_id']);
           final url = text(r, ['url']);
-          final busy = sendingSticker == id;
+          final busy = sendingSticker == 'site:$id';
           return InkWell(
             onTap: busy || sendingSticker != null
                 ? null

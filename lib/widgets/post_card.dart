@@ -725,6 +725,11 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         // Просмотр и действия работают и без id (ориентируемся на canDelete).
       }
     }
+    if (widget.url.trim().isEmpty) {
+      if (post != null) _markViewed();
+      if (mounted) setState(() => loading = false);
+      return;
+    }
     try {
       final fresh = await Api.postByUrl(widget.url);
       if (!mounted) return;

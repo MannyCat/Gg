@@ -655,6 +655,11 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
     } catch (_) {
       // Не критично: для комментариев используем поле my из ответа.
     }
+    if (widget.url.trim().isEmpty) {
+      if (secret != null) _view();
+      if (mounted) setState(() => loading = false);
+      return;
+    }
     try {
       var fresh = await Api.secretByUrl(widget.url);
       if (fresh['secret'] is Map && fresh['id'] == null) {

@@ -1,28 +1,47 @@
 import 'package:flutter/material.dart';
 
+import '../stickers.dart';
 import '../util.dart';
 import '../vk_stickers.dart';
+import 'reaction_image.dart';
 
-/// Нижняя панель выбора стикера VK.
+/// Нижняя панель выбора стикера.
 ///
-/// Содержит вкладку «Недавние» с недавно отправленными стикерами
-/// и вкладки наборов с поиском по названию.
+/// Содержит вкладку «Недавние» с недавно отправленными стикерами VK и сайта,
+/// вкладку стикеров сайта и вкладки наборов VK с поиском по названию.
 ///
-/// Возвращает ID выбранного стикера через Navigator.pop; отправку
+/// Выбранный стикер VK возвращается через `Navigator.pop` как `int`; отправку
 /// выполняет чат, потому что ей нужен доступ к API и текущему диалогу.
+/// Стикер сайта передаётся в [onSitePick] (панель закрывается сама).
 class VkStickerSheet extends StatefulWidget {
-  const VkStickerSheet({super.key});
+  const VkStickerSheet({
+    super.key,
+    this.siteStickers = const [],
+    this.onSitePick,
+  });
+
+  /// Список стикеров-реакций сайта (`GET /reactions`).
+  final List<Map<String, dynamic>> siteStickers;
+
+  /// Вызывается после выбора стикера сайта (ID реакции).
+  final ValueChanged<int>? onSitePick;
 
   @override
   State<VkStickerSheet> createState() => _VkStickerSheetState();
 }
 
 class _VkStickerSheetState extends State<VkStickerSheet> {
-  int _tab = 0; // 0 = Recent, 1+ = packs
-  List<int> _recent = [];
+  // 0 — недавние, 1 — стикеры сайта, 2.. — индекс набора VK + 2.
+  static const _tabRecent = 0;
+  static const _tabSite = 1;
+  static const _tabPackBase = 2;
+
+  int _tab = _tabRecent;
+  List<StickerRef> _recent = const [];
   bool _loadingRecent = true;
   final _search = TextEditingController();
   bool _showSearch = false;
+  String _query = '';
 
   @override
   void initState() {
@@ -37,51 +56,130 @@ class _VkStickerSheetState extends State<VkStickerSheet> {
   }
 
   Future<void> _loadRecent() async {
-    final list = await recentStickers();
-    if (mounted) setState(() {
-      _recent = list;
+    final refs = await recentStickers();
+    if (!mounted) return;
+    setState(() {
+      _recent = refs;
       _loadingRecent = false;
+      // Если недавних ещё нет, сразу открываем первый набор VK,
+      // чтобы панель не выглядела пустой. Все вкладки при этом видны.
+      if (refs.isEmpty && _tab == _tabRecent) _tab = _tabPackBase;
     });
   }
 
-  int get _packIndex => _tab - 1;
-  bool get _showingRecent => _tab == 0;
-  VkStickerPack? get _currentPack =>
-      _showingRecent ? null : vkStickerPacks[_packIndex];
+  List<int> _matchingPacks(String raw) {
+    final query = raw.trim();
+    final out = <int>[];
+    for (var i = 0; i < vkStickerPacks.length; i++) {
+      if (vkPackMatchesQuery(vkStickerPacks[i].title, query)) out.add(i);
+    }
+    return out;
+  }
+
+  void _onSearchChanged(String value) {
+    final matches = _matchingPacks(value);
+    setState(() {
+      _query = value;
+      if (value.trim().isEmpty) return;
+      if (_tab >= _tabPackBase) {
+        final currentPack = _tab - _tabPackBase;
+        if (matches.isNotEmpty && !matches.contains(currentPack)) {
+          _tab = matches.first + _tabPackBase;
+        }
+      }
+    });
+  }
+
+  bool get _showSiteTab =>
+      widget.siteStickers.isNotEmpty ||
+      widget.onSitePick != null ||
+      _recent.any((item) => item.kind == StickerKind.site);
 
   @override
   Widget build(BuildContext context) {
     final height = (MediaQuery.of(context).size.height * 0.42)
         .clamp(210.0, 340.0)
         .toDouble();
+    final matches = _matchingPacks(_query);
+    final queryActive = _query.trim().isNotEmpty;
+    final packIndex = _tab - _tabPackBase;
+    final validPack = packIndex >= 0 && packIndex < vkStickerPacks.length;
+
+    Widget content;
+    if (_tab == _tabRecent) {
+      content = _recentGrid(height);
+    } else if (_tab == _tabSite) {
+      content = _siteGrid(height);
+    } else if (queryActive && matches.isEmpty) {
+      content = SizedBox(
+        height: height,
+        child: const Center(
+          child: Text(
+            'Ничего не найдено.',
+            style: TextStyle(color: muted, fontSize: 13),
+          ),
+        ),
+      );
+    } else if (validPack) {
+      content = _packGrid(vkStickerPacks[packIndex], height);
+    } else {
+      content = SizedBox(height: height);
+    }
+
+    final chips = <Widget>[
+      _TabChip(
+        label: 'Недавние',
+        selected: _tab == _tabRecent,
+        badge: _recent.isNotEmpty ? _recent.length : null,
+        onTap: () => setState(() => _tab = _tabRecent),
+      ),
+      if (_showSiteTab)
+        _TabChip(
+          label: 'Сайт',
+          selected: _tab == _tabSite,
+          onTap: () => setState(() => _tab = _tabSite),
+        ),
+      for (final index in matches)
+        _TabChip(
+          label: vkStickerPacks[index].title,
+          selected: _tab == index + _tabPackBase,
+          onTap: () => setState(() => _tab = index + _tabPackBase),
+        ),
+    ];
+
     return SafeArea(
       top: false,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Заголовок + поиск
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+            padding: const EdgeInsets.fromLTRB(14, 10, 8, 0),
             child: Row(
               children: [
                 const Expanded(
                   child: Text(
-                    'Стикеры VK',
+                    'Стикеры',
                     style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
                   ),
                 ),
-                if (!_showingRecent) ...[
-                  IconButton(
-                    onPressed: () => setState(() => _showSearch = !_showSearch),
-                    icon: Icon(
-                      _showSearch
-                          ? Icons.close_rounded
-                          : Icons.search_rounded,
-                      size: 20,
-                    ),
+                IconButton(
+                  tooltip: _showSearch ? 'Закрыть поиск' : 'Поиск по наборам',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () {
+                    setState(() {
+                      _showSearch = !_showSearch;
+                      if (!_showSearch) {
+                        _search.clear();
+                        _query = '';
+                      }
+                    });
+                  },
+                  icon: Icon(
+                    _showSearch ? Icons.close_rounded : Icons.search_rounded,
+                    size: 20,
                   ),
-                ],
+                ),
                 TextButton.icon(
                   onPressed: _openById,
                   icon: const Icon(Icons.tag_rounded, size: 18),
@@ -90,16 +188,19 @@ class _VkStickerSheetState extends State<VkStickerSheet> {
               ],
             ),
           ),
-          if (_showSearch && !_showingRecent)
+          if (_showSearch)
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 0),
               child: TextField(
                 controller: _search,
                 autofocus: true,
                 style: const TextStyle(color: Colors.white),
+                textInputAction: TextInputAction.search,
+                onChanged: _onSearchChanged,
                 decoration: InputDecoration(
-                  hintText: 'Поиск по названию...',
-                  hintStyle: const TextStyle(color: Colors.white38, fontSize: 13),
+                  hintText: 'Поиск по названию набора…',
+                  hintStyle:
+                      const TextStyle(color: Colors.white38, fontSize: 13),
                   filled: true,
                   fillColor: soft,
                   border: OutlineInputBorder(
@@ -113,51 +214,26 @@ class _VkStickerSheetState extends State<VkStickerSheet> {
               ),
             ),
           const SizedBox(height: 6),
-          // Табы: Недавние + наборы
           SizedBox(
             height: 40,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              itemCount: vkStickerPacks.length + 1,
+              itemCount: chips.length,
               separatorBuilder: (_, __) => const SizedBox(width: 6),
-              itemBuilder: (_, index) {
-                if (index == 0) {
-                  final selected = _tab == 0;
-                  return _TabChip(
-                    label: 'Недавние',
-                    selected: selected,
-                    badge: _recent.isNotEmpty ? _recent.length : null,
-                    onTap: () => setState(() => _tab = 0),
-                  );
-                }
-                final packIndex = index - 1;
-                final selected = _tab == index;
-                final item = vkStickerPacks[packIndex];
-                if (_showingRecent) return const SizedBox.shrink();
-                if (_currentPack == null) return const SizedBox.shrink();
-                final match = _search.text.trim().toLowerCase();
-                if (match.isNotEmpty &&
-                    !item.title.toLowerCase().contains(match)) {
-                  return const SizedBox.shrink();
-                }
-                return _TabChip(
-                  label: item.title,
-                  selected: selected,
-                  onTap: () => setState(() => _tab = index),
-                );
-              },
+              itemBuilder: (_, index) => chips[index],
             ),
           ),
           const SizedBox(height: 6),
-          // Контент
-          if (_showingRecent) _recentGrid(height) else _packGrid(height),
-          const SizedBox(height: 6),
-          const Text(
-            'Стикер отправится как изображение. Анимация VK не поддерживается.',
-            style: TextStyle(color: muted, fontSize: 11),
+          content,
+          const Padding(
+            padding: EdgeInsets.fromLTRB(14, 6, 14, 4),
+            child: Text(
+              'Стикер отправится в чат и в этом приложении показывается как '
+              'стикер без пузыря. Анимация VK не поддерживается.',
+              style: TextStyle(color: muted, fontSize: 11),
+            ),
           ),
-          const SizedBox(height: 4),
         ],
       ),
     );
@@ -167,15 +243,67 @@ class _VkStickerSheetState extends State<VkStickerSheet> {
     if (_loadingRecent) {
       return SizedBox(
         height: height,
-        child: const Center(child: CircularProgressIndicator()),
+        child: const Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
       );
     }
     if (_recent.isEmpty) {
       return SizedBox(
         height: height,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Вы ещё не отправляли стикеров.',
+                style: TextStyle(color: muted, fontSize: 13),
+              ),
+              const SizedBox(height: 4),
+              TextButton(
+                onPressed: () => setState(() => _tab = _tabPackBase),
+                child: const Text('Выбрать из наборов'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return SizedBox(
+      height: height,
+      child: GridView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 5,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+        ),
+        itemCount: _recent.length,
+        itemBuilder: (_, index) {
+          final item = _recent[index];
+          if (item.kind == StickerKind.site) return _siteTile(item.id);
+          return _vkTile(item.id);
+        },
+      ),
+    );
+  }
+
+  Widget _siteGrid(double height) {
+    final ids = <int>[];
+    for (final raw in widget.siteStickers) {
+      final id = int.tryParse(text(raw, ['id', 'reaction_id']));
+      if (id != null && id > 0 && !ids.contains(id)) ids.add(id);
+    }
+    if (ids.isEmpty) {
+      return SizedBox(
+        height: height,
         child: const Center(
           child: Text(
-            'Вы ещё не отправляли стикеров.',
+            'Стикеры сайта сейчас недоступны.',
             style: TextStyle(color: muted, fontSize: 13),
           ),
         ),
@@ -184,76 +312,94 @@ class _VkStickerSheetState extends State<VkStickerSheet> {
     return SizedBox(
       height: height,
       child: GridView.builder(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 5,
-          mainAxisSpacing: 6,
-          crossAxisSpacing: 6,
-        ),
-        itemCount: _recent.length,
-        itemBuilder: (_, index) => _recentTile(_recent[index]),
-      ),
-    );
-  }
-
-  Widget _packGrid(double height) {
-    final pack = _currentPack;
-    if (pack == null) {
-      return const SizedBox.shrink();
-    }
-    final ids = pack.ids.toList();
-    return SizedBox(
-      height: height,
-      child: GridView.builder(
-        padding: EdgeInsets.zero,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 5,
           mainAxisSpacing: 6,
           crossAxisSpacing: 6,
         ),
         itemCount: ids.length,
-        itemBuilder: (_, index) => _tile(ids[index]),
+        itemBuilder: (_, index) => _siteTile(ids[index]),
       ),
     );
   }
 
-  Widget _recentTile(int id) => InkWell(
-    onTap: () => Navigator.pop(context, id),
-    borderRadius: BorderRadius.circular(12),
-    child: Container(
-      padding: const EdgeInsets.all(5),
-      decoration: BoxDecoration(
-        color: soft,
-        borderRadius: BorderRadius.circular(12),
+  Widget _packGrid(VkStickerPack pack, double height) {
+    final ids = pack.ids.toList();
+    return SizedBox(
+      height: height,
+      child: GridView.builder(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 5,
+          mainAxisSpacing: 6,
+          crossAxisSpacing: 6,
+        ),
+        itemCount: ids.length,
+        itemBuilder: (_, index) => _vkTile(ids[index]),
       ),
-      child: Image.network(
-        vkStickerUrl(id, size: 128),
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.medium,
-        errorBuilder: (_, __, ___) =>
-            const Icon(Icons.broken_image_outlined, color: muted, size: 20),
-      ),
-    ),
-  );
+    );
+  }
 
-  Widget _tile(int id) => InkWell(
-    onTap: () => Navigator.pop(context, id),
-    borderRadius: BorderRadius.circular(12),
-    child: Container(
-      padding: const EdgeInsets.all(5),
-      decoration: BoxDecoration(
-        color: soft,
+  Widget _vkTile(int id) => InkWell(
+        onTap: () => Navigator.pop(context, id),
         borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            color: soft,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Image.network(
+            vkStickerUrl(id, size: 128),
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, __, ___) =>
+                const Icon(Icons.broken_image_outlined, color: muted, size: 20),
+          ),
+        ),
+      );
+
+  String _siteUrl(int id) {
+    final key = '$id';
+    for (final item in widget.siteStickers) {
+      if (text(item, ['id', 'reaction_id']) == key) {
+        final url = text(item, ['url']);
+        if (url.isNotEmpty) return url;
+      }
+    }
+    return 'https://msg.grustnogram.ru/reactions/$id.svg';
+  }
+
+  Widget _siteTile(int id) {
+    final onTap = widget.onSitePick == null ? null : () => _pickSite(id);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(
+          color: soft,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: ReactionImage(
+          _siteUrl(id),
+          fallback: const Icon(
+            Icons.emoji_emotions_outlined,
+            color: muted,
+            size: 20,
+          ),
+        ),
       ),
-      child: Image.network(
-        vkStickerUrl(id, size: 128),
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.medium,
-        errorBuilder: (_, __, ___) =>
-            const Icon(Icons.broken_image_outlined, color: muted, size: 20),
-      ),
-    ),
-  );
+    );
+  }
+
+  void _pickSite(int id) {
+    final callback = widget.onSitePick;
+    if (callback == null) return;
+    Navigator.of(context).pop();
+    callback(id);
+  }
 
   Future<void> _openById() async {
     final id = await showDialog<int>(
@@ -280,10 +426,17 @@ class _TabChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    return InkWell(
       onTap: onTap,
-      child: Chip(
-        label: Row(
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? Colors.white : soft,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(
@@ -298,9 +451,9 @@ class _TabChip extends StatelessWidget {
               const SizedBox(width: 4),
               Container(
                 constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0),
+                padding: const EdgeInsets.symmetric(horizontal: 3),
                 decoration: BoxDecoration(
-                  color: selected ? Colors.white30 : const Color(0xFF0077FF),
+                  color: selected ? Colors.black26 : const Color(0xFF0077FF),
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -316,9 +469,6 @@ class _TabChip extends StatelessWidget {
             ],
           ],
         ),
-        visualDensity: VisualDensity.compact,
-        backgroundColor: selected ? Colors.white : soft,
-        side: BorderSide.none,
       ),
     );
   }
