@@ -1,6 +1,6 @@
-Grustnogram Neo 0.11.2
+Grustnogram Neo 0.11.3
 
-ЧТО НОВОГО В 0.11.2:
+ЧТО НОВОГО В 0.11.3:
 - Подсказки стикеров по словам: при вводе текста в чате над полем
   ввода появляется полоса «Стикеры по словам» (lib/stickers.dart,
   suggestStickerIds). Слова и фразы на русском и английском
@@ -22,24 +22,38 @@ Grustnogram Neo 0.11.2
   vk_sticker_id, имени vk_sticker_<id> в ссылке и локальной карте
   ссылок neo_vk_sticker_urls_v1. В цитате и баннере ответа на стикер
   показывается «Стикер».
-- Исправлена поломка панели стикеров от прошлой правки: вкладка
-  «Недавние» больше не скрывает наборы, при пустой истории
-  открывается первый набор «Смайлы», при поиске вкладки не
-  пропадают. Лишний каталог .gigacode/ из корня проекта удалён.
-- Версия поднята до 0.11.2+17 (versionCode 17, neoVersion 0.11.2).
-  В 0.11.2 также вошли изменения 0.11.1 (карточки пересланных
+- Исправлена поломка панели стикеров: вкладка «Недавние» больше не
+  скрывает наборы, при пустой истории открывается первый набор
+  «Смайлы», при поиске вкладки не пропадают. Лишний каталог
+  .gigacode/ из корня проекта удалён.
+- Версия поднята до 0.11.3+18 (versionCode 18, neoVersion 0.11.3).
+  В 0.11.3 также вошли изменения 0.11.1 (карточки пересланных
   публикаций и секретов, переход к исходному сообщению по цитате).
 - Проверки: flutter analyze --no-fatal-infos --no-fatal-warnings —
   0 ошибок/предупреждений (20 info), flutter test — 23/23
   (добавлены test/stickers_test.dart и виджет-тест вкладки
   «Недавние» с проверкой стикера сайта).
-- Локальная сборка 0.11.2+17: 56 462 693 байт, SHA-256
+- Локальная сборка 0.11.2+17 (до поднятия версии до 0.11.3+18):
+  56 462 693 байт, SHA-256
   cadefad8e9b75cd6e848045cd691a8801e81d1de3c1106e185adcc645ab4c79f,
-  versionCode 17, versionName 0.11.2, minSdk 24, targetSdk 36, подпись
-  CN=Grustnogram Neo (SHA-256 56:6B:63:...:E0:53). В GitHub Releases
-  0.11.2 ещё не опубликована: отправить изменения в main и запустить
-  workflow с publish_release=true (или пуш тега v0.11.2). На
-  устройстве 0.11.2 не проверялась: adb не видит телефон.
+  versionCode 17, versionName 0.11.2.
+- Версия 0.11.3 опубликована в GitHub Releases: run 51217815433
+  (workflow_dispatch с publish_release=true, коммит
+  c9177607921286ffbd21dfa58d20f5b2f97f74c4), все шаги зелёные.
+  GitHub Release v0.11.3 (id 493854437), ассет
+  grustnogram-neo-0.11.3.apk: 56 495 417 байт, SHA-256
+  a4932bfe5905fd521938a6b5ab9c388d6c76e578a52d3358fdd6733133e2878f,
+  versionCode 18, versionName 0.11.3, minSdk 24, targetSdk 36, подпись
+  CN=Grustnogram Neo (SHA-256 56:6B:63:...:E0:53). Текст релиза
+  обновлён на русском через API; анонимный запрос releases/latest
+  возвращает v0.11.3. На устройстве 0.11.3 не проверялась: adb не
+  видит телефон.
+- Версия 0.11.2 опубликована 22.12.2026 как промежуточная:
+  run 51157174515, GitHub Release v0.11.2 (id 493464390), APK
+  56 233 273 байт, SHA-256
+  b98fb674ab90d98b9ddef8cd32831e5f3b2bce3125714b794de25d124db50635,
+  versionCode 17. В ней панель стикеров работала с ошибкой;
+  исправлено в 0.11.3.
 
 ЧТО НОВОГО В 0.11.1:
 - Пересланные в чат публикации и секреты теперь показываются карточкой
@@ -397,6 +411,15 @@ Flutter 3.50.3 / Dart 3.14.3, сценарий как в CI:
   56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:EE:B8:22:FC:23:
   F6:B2:13:E4:FC:02:C7:ED:E0:53. В манифесте APK есть
   REQUEST_INSTALL_PACKAGES и FileProvider neo.updates.
+- GitHub Actions (MannyCat/Gg): для 0.11.3 run 51217815433
+  (workflow_dispatch с publish_release=true, head c91776079212) успешен,
+  все шаги зелёные, включая анализ, сборку APK и публикацию релиза.
+  Опубликован релиз v0.11.3 (id 493854437) с ассетом
+  grustnogram-neo-0.11.3.apk (56 495 417 байт, SHA-256
+  a4932bfe5905fd521938a6b5ab9c388d6c76e578a52d3358fdd6733133e2878f,
+  versionCode 18, versionName 0.11.3, minSdk 24, targetSdk 36, подпись
+  CN=Grustnogram Neo, SHA-256 56:6B:63:...:E0:53); текст релиза обновлён
+  на русском через API, анонимный releases/latest возвращает v0.11.3.
 - GitHub Actions (MannyCat/Gg): для 0.10.2 run 51009082445
   (workflow_dispatch с publish_release=true, head 3610a2c04f83) успешен,
   все шаги зелёные, включая анализ, сборку APK и публикацию релиза.
@@ -428,9 +451,19 @@ JSON-строка в multipart игнорируются. Поэтому в 0.10.
 
 APK:
 Репозиторий: https://github.com/MannyCat/Gg
-Последний опубликованный релиз: https://github.com/MannyCat/Gg/releases/tag/v0.11.0
-Релиз 0.11.0 (workflow Build Grustnogram Neo APK, run 51054027488,
-Flutter 3.50.3): https://github.com/MannyCat/Gg/releases/download/v0.11.0/grustnogram-neo-0.11.0.apk
+Последний опубликованный релиз: https://github.com/MannyCat/Gg/releases/tag/v0.11.3
+Релиз 0.11.3 (workflow Build Grustnogram Neo APK, run 51217815433,
+Flutter 3.50.3): https://github.com/MannyCat/Gg/releases/download/v0.11.3/grustnogram-neo-0.11.3.apk
+- 56 495 417 байт, SHA-256
+a4932bfe5905fd521938a6b5ab9c388d6c76e578a52d3358fdd6733133e2878f,
+versionCode 18, versionName 0.11.3, minSdk 24, targetSdk 36, подпись
+CN=Grustnogram Neo (SHA-256 56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:EE:B8:22:FC:23:F6:B2:13:E4:FC:02:C7:ED:E0:53).
+Промежуточный релиз 0.11.2: https://github.com/MannyCat/Gg/releases/tag/v0.11.2
+- 56 233 273 байт, SHA-256
+b98fb674ab90d98b9ddef8cd32831e5f3b2bce3125714b794de25d124db50635,
+versionCode 17 (панель стикеров с ошибкой; исправлено в 0.11.3).
+Предыдущий релиз 0.11.0 (run 51054027488, Flutter 3.50.3):
+https://github.com/MannyCat/Gg/releases/download/v0.11.0/grustnogram-neo-0.11.0.apk
 - 56 216 889 байт, SHA-256
 e80248e3fc30f1cf118899c5b69c8e53b814b17157245ffe898e2edbdd1d91de,
 versionCode 15, versionName 0.11.0, minSdk 24, targetSdk 36, подпись
@@ -443,11 +476,15 @@ CN=Grustnogram Neo (SHA-256 56:6B:63:81:3B:91:F5:1E:FB:F7:71:78:02:4C:E1:D8:70:E
 434ef57cc8033f0afda2c32e4c9e168caa5a55cab03f859b9fcbba3895d743c6,
 versionCode 14.
 Готовые файлы сохраняются в папке releases проекта (не в git):
-releases/grustnogram-neo-0.11.0.apk, grustnogram_neo_0.11.0_source.zip,
+releases/grustnogram-neo-0.11.3.apk, grustnogram_neo_0.11.3_source.zip,
+grustnogram-neo-0.11.0.apk, grustnogram_neo_0.11.0_source.zip,
 grustnogram-neo-0.10.2.apk, grustnogram_neo_0.10.2_source.zip,
 grustnogram-neo-0.10.1.apk, grustnogram_neo_0.10.1_source.zip,
-SHA256SUMS.txt (там же остались 0.10.0, 0.9.0, 0.8.2, 0.8.1, 0.8.0 и
-0.7.0). Версия 0.11.2+17 подготовлена локально (APK ещё не в releases и
-не в GitHub Releases): отправить изменения в main и запустить workflow
-с publish_release=true (или пуш тега v0.11.2). Версия 0.11.1+16
-отдельно не публиковалась и вошла в 0.11.2.
+SHA256SUMS.txt (там же остались 0.11.0, 0.10.2, 0.10.1, 0.10.0, 0.9.0,
+0.8.2, 0.8.1, 0.8.0 и 0.7.0). Версия 0.11.3+18 опубликована в GitHub
+Releases (run 51217815433). Промежуточная версия 0.11.2+17 опубликована
+ранее (run 51157174515) с ошибкой в панели стикеров. Версия 0.11.1+16
+отдельно не публиковалась и вошла в 0.11.2 и 0.11.3. Для следующей
+версии (0.11.4+19): поднять version в pubspec.yaml и
+neoVersion/neoBuild в lib/app_info.dart, отправить в main и запустить
+workflow с publish_release=true (или пуш тега v0.11.4).
