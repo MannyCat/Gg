@@ -489,7 +489,6 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!recording || sendingVoice) return;
     _recordTimer?.cancel();
     _recordTimer = null;
-    final duration = _recordDuration;
     final expectedPath = _recordPath;
     final recorder = _recorder;
     setState(() {
@@ -523,21 +522,16 @@ class _ChatScreenState extends State<ChatScreen> {
           'Сервис загрузки не вернул ссылку на голосовое.',
         );
       }
-      final seconds = duration.inSeconds < 1 ? 1 : duration.inSeconds;
       final body = input.text.trim();
       final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
-      await _dispatch(
-        body,
-        [
-          {
-            'type': 'audio',
-            'url': url,
-            'voice': 1,
-            'duration': seconds,
-          },
-        ],
-        replyTo: replyTarget,
-      );
+      // Сервер чата сохраняет только вложения img/post/secret/reaction,
+      // а type=audio молча отбрасывает (возвращает attachments: []).
+      // Поэтому голосовое отправляем ссылкой в тексте: приложение узнаёт
+      // аудио-ссылку (метка #voice гарантирует подпись «Голосовое
+      // сообщение»), скрывает её из текста и рисует плеер в пузыре.
+      final link = url.contains('#voice') ? url : '$url#voice';
+      final voiceBody = body.isEmpty ? link : '$body\n$link';
+      await _dispatch(voiceBody, [], replyTo: replyTarget);
       if (!mounted) return;
       input.clear();
       setState(() {
@@ -1429,8 +1423,12 @@ class _ChatScreenState extends State<ChatScreen> {
     final attachments = attachmentMaps(m['attachments']);
     final reactionsOn = _reactionsOn(m);
     final videoLinks = extractPlayableVideoLinks(message);
-    final shownMessage =
-        videoLinks.isEmpty ? message : stripLinks(message, videoLinks);
+    final audioLinks = extractUrls(message)
+        .where((url) => isAudioLink(url) && !videoLinks.contains(url))
+        .toList();
+    final shownMessage = videoLinks.isEmpty && audioLinks.isEmpty
+        ? message
+        : stripLinks(message, [...videoLinks, ...audioLinks]);
     final fg = mine ? Colors.black : Colors.white;
     final subtle = mine ? Colors.black54 : Colors.white38;
 
@@ -1580,6 +1578,13 @@ class _ChatScreenState extends State<ChatScreen> {
                   constraints: const BoxConstraints(maxWidth: 230),
                   child: VideoView(url: link, compact: true),
                 ),
+              ),
+            ),
+            ...audioLinks.map(
+              (link) => AudioMessagePlayer(
+                url: link.split('#').first,
+                mine: mine,
+                voice: link.contains('#voice'),
               ),
             ),
             if (reactionsOn.isNotEmpty)
