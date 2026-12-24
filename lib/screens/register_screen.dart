@@ -13,9 +13,9 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
-  final emailController = TextEditingController();
-  final passwordController = TextEditingController();
-  final nameController = TextEditingController();
+  final email = TextEditingController();
+  final pass = TextEditingController();
+  final name = TextEditingController();
   bool busy = false;
   bool obscure = true;
   String? error;
@@ -27,8 +27,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       error = null;
     });
     try {
-      await Api.register(emailController.text.trim(),
-          passwordController.text.trim(), nameController.text.trim());
+      await Api.register(email.text.trim(), pass.text, name.text.trim());
       await Api.me();
       if (!mounted) return;
       Navigator.pushReplacement(
@@ -44,9 +43,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   void dispose() {
-    emailController.dispose();
-    passwordController.dispose();
-    nameController.dispose();
+    email.dispose();
+    pass.dispose();
+    name.dispose();
     super.dispose();
   }
 
@@ -73,90 +72,104 @@ class _RegisterScreenState extends State<RegisterScreen> {
                   ),
                   const SizedBox(height: 7),
                   const Text(
-                    'Create your account',
-                    style: TextStyle(fontSize: 10, letterSpacing: 3, color: muted),
+                    'ТИШЕ. ЧЕСТНЕЕ. БЛИЖЕ.',
+                    style:
+                        TextStyle(fontSize: 10, letterSpacing: 3, color: muted),
                   ),
                   const SizedBox(height: 52),
                   const Text(
-                    'Email',
+                    'Создай аккаунт',
                     style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
+                  const Text('Зарегистрируйся в Грустнограме',
+                      style: TextStyle(color: muted)),
+                  const SizedBox(height: 28),
                   TextField(
-                    controller: emailController,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      hintText: 'your@email.com',
-                      prefixIcon: Icon(Icons.email_outlined, color: muted),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    'Password',
-                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+                    controller: name,
+                    textCapitalization: TextCapitalization.words,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: dec('Имя'),
                   ),
                   const SizedBox(height: 12),
                   TextField(
-                    controller: passwordController,
+                    controller: email,
+                    keyboardType: TextInputType.emailAddress,
+                    autocorrect: false,
+                    style: const TextStyle(color: Colors.white),
+                    decoration: dec('Электронная почта'),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pass,
                     obscureText: obscure,
-                    decoration: InputDecoration(
-                      border: const InputBorder.none,
-                      hintText: 'Password',
-                      prefixIcon: Icon(Icons.lock_outline, color: muted),
+                    onSubmitted: (_) => busy ? null : submit(),
+                    style: const TextStyle(color: Colors.white),
+                    decoration: dec('Пароль').copyWith(
                       suffixIcon: IconButton(
-                        icon: Icon(
-                          obscure ? Icons.visibility_off : Icons.visibility,
-                          color: muted,
-                        ),
                         onPressed: () => setState(() => obscure = !obscure),
+                        icon: Icon(obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  Text(
-                    'Name',
-                    style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: nameController,
-                    decoration: const InputDecoration(
-                      border: InputBorder.none,
-                      hintText: 'Your name',
-                      prefixIcon: Icon(Icons.person_outline, color: muted),
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14),
+                      child: Text(error!,
+                          style: const TextStyle(color: Colors.redAccent)),
                     ),
-                  ),
-                  const SizedBox(height: 30),
-                  if (busy)
-                    const CircularProgressIndicator()
-                  else
-                    ElevatedButton(
-                      onPressed: submit,
-                      style: ElevatedButton.styleFrom(
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: FilledButton(
+                      onPressed: busy ? null : submit,
+                      style: FilledButton.styleFrom(
                         backgroundColor: Colors.white,
                         foregroundColor: Colors.black,
                       ),
-                      child: const Text('Register'),
+                      child: busy
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text(
+                              'ЗАРЕГИСТРИРОВАТЬСЯ',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.5,
+                              ),
+                            ),
                     ),
-                  if (error != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      error!,
-                      style: const TextStyle(color: Colors.red, fontSize: 12),
+                  ),
+                  const SizedBox(height: 16),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text(
+                        'Уже есть аккаунт? Войти',
+                        style: TextStyle(fontSize: 12),
+                      ),
                     ),
-                  ],
-                  const SizedBox(height: 20),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                    },
-                    child: const Text('Already have an account? Login'),
+                  ),
+                  const SizedBox(height: 30),
+                  const Center(
+                    child: Text(
+                      'НЕОФИЦИАЛЬНЫЙ КЛИЕНТ',
+                      style: TextStyle(
+                        color: Colors.white30,
+                        fontSize: 9,
+                        letterSpacing: 1.5,
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
           ),
         ),
-      ),
-  );
+      );
 }
