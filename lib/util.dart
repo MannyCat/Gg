@@ -246,6 +246,41 @@ bool looksLikeImage(String url) {
       path.endsWith('.webp');
 }
 
+bool isVideoUrl(String url) {
+  if (url.isEmpty) return false;
+  final path = url.split('?').first.toLowerCase();
+  // Check file extensions
+  final isFileVideo = path.endsWith('.mp4') ||
+      path.endsWith('.m3u8') ||
+      path.endsWith('.webm') ||
+      path.endsWith('.mov') ||
+      path.endsWith('.avi') ||
+      path.endsWith('.wmv') ||
+      path.endsWith('.flv') ||
+      path.endsWith('.vob') ||
+      path.endsWith('.mpg') ||
+      path.endsWith('.mpeg') ||
+      path.endsWith('.3gp') ||
+      path.endsWith('.ogv') ||
+      path.endsWith('.ts');
+  // Check known video platforms and patterns
+  final isPlatformVideo = url.contains('rutube.ru') ||
+      // VK video formats: vk.com/video{id}_{owner} or vk.com/video-owner_id
+      url.contains('vk.com/video') ||
+      url.contains('vkvideo.ru') ||
+      // YouTube formats
+      url.contains('youtube.com/watch') ||
+      url.contains('youtu.be') ||
+      // VK embed format with parameters
+      url.contains('video?') ||
+      // Generic video patterns
+      url.contains('?v=') ||
+      // Twitter/X video
+      url.contains('twitter.com/video') ||
+      url.contains('x.com/video');
+  return isFileVideo || isPlatformVideo;
+}
+
 // ---------- поля публикаций ----------
 
 String postId(Map p) => text(p, ['id', 'post_id']);
