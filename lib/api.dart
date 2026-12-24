@@ -390,7 +390,9 @@ class Api {
     final sniffed = _sniffImageExt(bytes);
     final nameExt = _extOf(filename);
     final ext = sniffed ?? nameExt;
-    final type = _imageMime(ext) ?? http.MediaType('application', 'octet-stream');
+    final type = _imageMime(ext) ??
+        _audioMime(ext) ??
+        http.MediaType('application', 'octet-stream');
 
     var name = filename.trim().replaceAll('\\', '/');
     final slash = name.lastIndexOf('/');
@@ -443,6 +445,29 @@ class Api {
     final dot = name.lastIndexOf('.');
     if (dot < 0 || dot == name.length - 1) return null;
     return name.substring(dot + 1).toLowerCase();
+  }
+
+  static http.MediaType? _audioMime(String? ext) {
+    switch (ext) {
+      case 'm4a':
+        return http.MediaType('audio', 'mp4');
+      case 'mp3':
+        return http.MediaType('audio', 'mpeg');
+      case 'ogg':
+      case 'opus':
+        return http.MediaType('audio', 'ogg');
+      case 'aac':
+        return http.MediaType('audio', 'aac');
+      case 'wav':
+        return http.MediaType('audio', 'wav');
+      case 'webm':
+        return http.MediaType('audio', 'webm');
+      case 'amr':
+        return http.MediaType('audio', 'amr');
+      case 'flac':
+        return http.MediaType('audio', 'flac');
+    }
+    return null;
   }
 
   static http.MediaType? _imageMime(String? ext) {
@@ -1170,6 +1195,20 @@ class Api {
       'h': response['h'],
       'w': response['w'],
     };
+  }
+
+  /// POST media/cors_msg.php — загрузка голосового сообщения (m4a/mp3/ogg).
+  static Future<Map<String, dynamic>> uploadMessageAudio(
+    List<int> bytes, {
+    String filename = 'voice.m4a',
+  }) async {
+    final response = await _uploadBytes(mediaMsg, bytes, filename);
+    final data = payload(response);
+    final url = _mediaUrl(data);
+    if (url.isEmpty) {
+      throw ApiException('Сервис загрузки не вернул ссылку на аудио.');
+    }
+    return {'url': url};
   }
 }
 
