@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../util.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/post_card.dart';
 import 'chat_screen.dart';
 
@@ -310,7 +310,7 @@ class _PublicProfileState extends State<PublicProfile> {
     final u = profile;
     Widget body;
     if (u == null && loading) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (u == null) {
       body = Center(
         child: Padding(
@@ -605,7 +605,7 @@ class _PublicProfileState extends State<PublicProfile> {
       return const [
         Padding(
           padding: EdgeInsets.symmetric(vertical: 18),
-          child: Center(child: NeoLoader(height: 84, caption: 'публикации')),
+          child: AppSpinner(),
         ),
       ];
     }
@@ -734,7 +734,7 @@ class _UserListScreenState extends State<UserListScreen> {
   Widget build(BuildContext context) {
     Widget body;
     if (loading) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (error != null) {
       body = Center(
         child: Padding(
