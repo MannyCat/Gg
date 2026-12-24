@@ -42,6 +42,7 @@ class Api {
   static const mediaBase = 'https://media.grustnogram.ru/';
   static const media = '${mediaBase}cors.php';
   static const mediaMsg = '${mediaBase}cors_msg.php';
+  static const mediaSound = '${mediaBase}cors_sound.php';
   static const site = 'https://grustnogram.ru';
   static const storage = FlutterSecureStorage();
   static const _timeout = Duration(seconds: 30);
@@ -1197,18 +1198,62 @@ class Api {
     };
   }
 
-  /// POST media/cors_msg.php — загрузка голосового сообщения (m4a/mp3/ogg).
+  static bool _isFormatError(Object error) {
+    final value = error.toString().toLowerCase();
+    return value.contains('format') ||
+        value.contains('формат') ||
+        value.contains('wrong type') ||
+        value.contains('неверный тип') ||
+        value.contains('тип файла') ||
+        value.contains('extension') ||
+        value.contains('расширен');
+  }
+
+  static String _audioUploadUrl(dynamic data) {
+    final direct = _mediaUrl(data);
+    if (direct.isNotEmpty) return direct;
+    if (data is Map) {
+      for (final key in const ['url', 'src', 'link', 'file', 'path']) {
+        final value = _mediaUrl(data[key]);
+        if (value.isNotEmpty) return value;
+      }
+    }
+    return '';
+  }
+
+  /// Загрузка аудио и голосовых сообщений.
+  ///
+  /// `cors_msg.php` принимает только изображения и отвечает `wrong format`
+  /// на аудио, поэтому звук загружается через отдельные загрузчики:
+  /// сначала `cors_sound.php`, затем общий `cors.php` (если первый не
+  /// принимает файл). Если сервер не принимает расширение/тип m4a,
+  /// пробуются варианты имени mp3 и ogg с тем же содержимым.
   static Future<Map<String, dynamic>> uploadMessageAudio(
     List<int> bytes, {
     String filename = 'voice.m4a',
   }) async {
-    final response = await _uploadBytes(mediaMsg, bytes, filename);
-    final data = payload(response);
-    final url = _mediaUrl(data);
-    if (url.isEmpty) {
-      throw ApiException('Сервис загрузки не вернул ссылку на аудио.');
+    final names = <String>[
+      filename,
+      if (filename != 'voice.mp3') 'voice.mp3',
+      if (filename != 'voice.ogg') 'voice.ogg',
+    ];
+    Object? lastError;
+    for (final endpoint in const [mediaSound, media]) {
+      for (final name in names) {
+        try {
+          final response = await _uploadBytes(endpoint, bytes, name);
+          final url = _audioUploadUrl(payload(response));
+          if (url.isEmpty) {
+            throw ApiException('Сервис загрузки не вернул ссылку на аудио.');
+          }
+          return {'url': url};
+        } catch (e) {
+          lastError = e;
+          if (!_isFormatError(e)) rethrow;
+        }
+      }
     }
-    return {'url': url};
+    throw lastError ?? ApiException('Не удалось загрузить аудио.');
   }
 }
 
