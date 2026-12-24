@@ -1,20 +1,24 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
-
-import 'package:video_player/video_player.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 import '../api.dart';
 import '../stickers.dart';
 import '../util.dart';
 import '../vk_stickers.dart';
+import '../vk_video.dart';
+import '../widgets/audio_message.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/post_card.dart';
 import '../widgets/reaction_image.dart';
+import '../widgets/video_view.dart';
 import '../widgets/vk_sticker_sheet.dart';
 import 'profile_screen.dart';
 import 'secrets_screen.dart';
@@ -87,6 +91,13 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, int> _vkStickerUrls = {};
   String _lastSuggestedText = '';
 
+  AudioRecorder? _recorder;
+  Timer? _recordTimer;
+  bool recording = false;
+  bool sendingVoice = false;
+  Duration _recordDuration = Duration.zero;
+  String? _recordPath;
+
   @override
   void initState() {
     super.initState();
@@ -109,6 +120,16 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     timer?.cancel();
+    _recordTimer?.cancel();
+    final recorder = _recorder;
+    _recorder = null;
+    if (recorder != null) {
+      if (recording) {
+        recorder.cancel().whenComplete(recorder.dispose);
+      } else {
+        recorder.dispose();
+      }
+    }
     input.removeListener(_onInputChanged);
     input.dispose();
     scroll.dispose();
@@ -344,7 +365,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickImage() async {
-    if (uploading || sending || sendingSticker != null) return;
+    if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
+      return;
+    }
     try {
       final photo = await ImagePicker().pickImage(
         source: ImageSource.gallery,
@@ -371,6 +394,175 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) snack(context, 'Не удалось загрузить фото: ${cleanError(e)}');
     } finally {
       if (mounted) setState(() => uploading = false);
+    }
+  }
+
+  Future<void> _startRecording() async {
+    if (recording ||
+        sendingVoice ||
+        sending ||
+        uploading ||
+        sendingSticker != null) {
+      return;
+    }
+    if (pendingImage != null) {
+      snack(context, 'Сначала отправьте фото или уберите его из вложения.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    try {
+      final recorder = _recorder ??= AudioRecorder();
+      if (!await recorder.hasPermission()) {
+        if (mounted) {
+          snack(context, 'Нужно разрешение на использование микрофона.');
+        }
+        return;
+      }
+      final dir = await getTemporaryDirectory();
+      final path =
+          '${dir.path}/neo_voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 64000,
+          sampleRate: 44100,
+          numChannels: 1,
+        ),
+        path: path,
+      );
+      if (!mounted) {
+        await recorder.cancel();
+        return;
+      }
+      setState(() {
+        recording = true;
+        _recordDuration = Duration.zero;
+        _recordPath = path;
+        showStickers = false;
+      });
+      _recordTimer?.cancel();
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !recording) return;
+        final next = _recordDuration + const Duration(seconds: 1);
+        setState(() => _recordDuration = next);
+        if (next >= const Duration(minutes: 2)) {
+          _finishRecording();
+        }
+      });
+    } catch (e) {
+      await _resetRecording();
+      if (mounted) snack(context, 'Не удалось начать запись: ${cleanError(e)}');
+    }
+  }
+
+  Future<void> _resetRecording() async {
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    final recorder = _recorder;
+    try {
+      if (recorder != null && await recorder.isRecording()) {
+        await recorder.cancel();
+      }
+    } catch (_) {}
+    final path = _recordPath;
+    _recordPath = null;
+    if (path != null) {
+      try {
+        final file = File(path);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        recording = false;
+        _recordDuration = Duration.zero;
+      });
+    }
+  }
+
+  Future<void> _cancelRecording() async {
+    if (!recording) return;
+    await _resetRecording();
+  }
+
+  Future<void> _finishRecording() async {
+    if (!recording || sendingVoice) return;
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    final duration = _recordDuration;
+    final expectedPath = _recordPath;
+    final recorder = _recorder;
+    setState(() {
+      recording = false;
+      sendingVoice = true;
+    });
+    String? path;
+    try {
+      path = await recorder?.stop();
+    } catch (_) {
+      path = expectedPath;
+    }
+    path ??= expectedPath;
+    if (!mounted) return;
+    try {
+      if (path == null || path.isEmpty) {
+        throw ApiException('Запись не сохранилась.');
+      }
+      final file = File(path);
+      if (!await file.exists()) {
+        throw ApiException('Файл записи не найден.');
+      }
+      final bytes = await file.readAsBytes();
+      if (bytes.length < 800) {
+        throw ApiException('Запись слишком короткая.');
+      }
+      final data = await Api.uploadMessageAudio(bytes, filename: 'voice.m4a');
+      final url = text(data, ['url']);
+      if (url.isEmpty) {
+        throw ApiException(
+          'Сервис загрузки не вернул ссылку на голосовое.',
+        );
+      }
+      final seconds = duration.inSeconds < 1 ? 1 : duration.inSeconds;
+      final body = input.text.trim();
+      final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
+      await _dispatch(
+        body,
+        [
+          {
+            'type': 'audio',
+            'url': url,
+            'voice': 1,
+            'duration': seconds,
+          },
+        ],
+        replyTo: replyTarget,
+      );
+      if (!mounted) return;
+      input.clear();
+      setState(() {
+        replyTo = null;
+        pendingImage = null;
+        showStickers = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'Не удалось отправить голосовое: ${cleanError(e)}');
+      }
+    } finally {
+      try {
+        final file = File(path ?? '');
+        if (path != null && path.isNotEmpty && await file.exists()) {
+          await file.delete();
+        }
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          sendingVoice = false;
+          _recordDuration = Duration.zero;
+          _recordPath = null;
+        });
+      }
     }
   }
 
@@ -409,7 +601,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _send() async {
-    if (sending || uploading || sendingSticker != null) return;
+    if (sending || uploading || sendingSticker != null || recording || sendingVoice) {
+      return;
+    }
     final body = input.text.trim();
     final attachments = <Map<String, Object?>>[];
     if (pendingImage != null) attachments.add(Map<String, Object?>.from(pendingImage!));
@@ -463,7 +657,9 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _openVkStickers() async {
-    if (sending || uploading || sendingSticker != null) return;
+    if (sending || uploading || sendingSticker != null || recording || sendingVoice) {
+      return;
+    }
     FocusScope.of(context).unfocus();
     await _loadReactions();
     if (!mounted) return;
@@ -1232,6 +1428,9 @@ class _ChatScreenState extends State<ChatScreen> {
     final reply = _replyOf(m);
     final attachments = attachmentMaps(m['attachments']);
     final reactionsOn = _reactionsOn(m);
+    final videoLinks = extractPlayableVideoLinks(message);
+    final shownMessage =
+        videoLinks.isEmpty ? message : stripLinks(message, videoLinks);
     final fg = mine ? Colors.black : Colors.white;
     final subtle = mine ? Colors.black54 : Colors.white38;
 
@@ -1366,14 +1565,23 @@ class _ChatScreenState extends State<ChatScreen> {
                 },
               ),
             ...attachments.map((a) => _attachment(a, mine)),
-            if (message.isNotEmpty)
+            if (shownMessage.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
-                  message,
+                  shownMessage,
                   style: TextStyle(color: fg, height: 1.35),
                 ),
               ),
+            ...videoLinks.map(
+              (link) => Padding(
+                padding: const EdgeInsets.only(top: 6, bottom: 2),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 230),
+                  child: VideoView(url: link, compact: true),
+                ),
+              ),
+            ),
             if (reactionsOn.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -1603,9 +1811,37 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
+    final isAudio = type == 'audio' ||
+        type == 'voice' ||
+        (url != null && isAudioLink(url));
+    if (isAudio) {
+      final audioUrl = url ?? text(a, ['url', 'link', 'text']);
+      if (audioUrl.isNotEmpty) {
+        final data = asMap(a['data']);
+        final rawDuration = pick(a, ['duration']) ?? pick(data, ['duration']);
+        final seconds = rawDuration is num
+            ? rawDuration.toInt()
+            : int.tryParse('${rawDuration ?? ''}') ?? 0;
+        final voice = truthy(a['voice']) ||
+            truthy(data['voice']) ||
+            type == 'voice';
+        return AudioMessagePlayer(
+          url: audioUrl,
+          mine: mine,
+          durationSeconds: seconds > 0 ? seconds : null,
+          voice: voice,
+        );
+      }
+    }
     // Check video BEFORE image — VK video URLs must not fall into image branch
-    if (url != null && isVideoUrl(url)) {
-      return _VideoAttachment(url: url, mine: mine);
+    if (url != null && (isVideoUrl(url) || isVkVideoLink(url))) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 2),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 230),
+          child: VideoView(url: url, compact: true),
+        ),
+      );
     }
     if (url != null && (type == 'img' || type.isEmpty || looksLikeImage(url))) {
       return Padding(
@@ -1840,80 +2076,164 @@ class _ChatScreenState extends State<ChatScreen> {
           children: [
             if (reply != null) _replyBanner(reply),
             if (pendingImage != null) _pendingImageBanner(),
-            if (!showStickers && _suggestions.isNotEmpty) _suggestionsBar(),
+            if (!showStickers && !recording && _suggestions.isNotEmpty)
+              _suggestionsBar(),
             if (showStickers) _stickerBar(),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                IconButton(
-                  onPressed: uploading || sending || busySticker
-                      ? null
-                      : _pickImage,
-                  icon: uploading
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.image_outlined),
-                ),
-                IconButton(
-                  onPressed: _toggleStickers,
-                  icon: Icon(
-                    showStickers
-                        ? Icons.keyboard_alt_outlined
-                        : Icons.emoji_emotions_outlined,
+            if (recording)
+              _recordingBar()
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  IconButton(
+                    onPressed: uploading || sending || busySticker || sendingVoice
+                        ? null
+                        : _pickImage,
+                    icon: uploading
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.image_outlined),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Стикеры VK',
-                  onPressed: sending || uploading || busySticker
-                      ? null
-                      : _openVkStickers,
-                  icon: Container(
-                    width: 24,
-                    height: 24,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF0077FF),
-                      borderRadius: BorderRadius.circular(7),
+                  IconButton(
+                    onPressed: sendingVoice ? null : _toggleStickers,
+                    icon: Icon(
+                      showStickers
+                          ? Icons.keyboard_alt_outlined
+                          : Icons.emoji_emotions_outlined,
                     ),
-                    child: const Text(
-                      'VK',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.4,
+                  ),
+                  IconButton(
+                    tooltip: 'Стикеры VK',
+                    onPressed: sending || uploading || busySticker || sendingVoice
+                        ? null
+                        : _openVkStickers,
+                    icon: Container(
+                      width: 24,
+                      height: 24,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0077FF),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: const Text(
+                        'VK',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.4,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                Expanded(
-                  child: TextField(
-                    controller: input,
-                    minLines: 1,
-                    maxLines: 4,
-                    decoration: dec('Сообщение…'),
-                    onSubmitted: (_) => sending ? null : _send(),
+                  Expanded(
+                    child: TextField(
+                      controller: input,
+                      minLines: 1,
+                      maxLines: 4,
+                      enabled: !sendingVoice,
+                      decoration: dec(
+                        sendingVoice ? 'Отправка голосового…' : 'Сообщение…',
+                      ),
+                      onSubmitted: (_) =>
+                          sending || sendingVoice ? null : _send(),
+                    ),
                   ),
-                ),
-                IconButton(
-                  onPressed: sending || uploading || busySticker
-                      ? null
-                      : _send,
-                  icon: sending || busySticker
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.send_rounded),
-                ),
-              ],
-            ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: input,
+                    builder: (_, value, __) {
+                      if (sendingVoice) {
+                        return const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        );
+                      }
+                      if (value.text.trim().isEmpty) {
+                        return IconButton(
+                          tooltip: 'Голосовое сообщение',
+                          onPressed: uploading || sending || busySticker
+                              ? null
+                              : _startRecording,
+                          icon: const Icon(Icons.mic_none_rounded),
+                        );
+                      }
+                      return IconButton(
+                        onPressed: uploading || sending || busySticker
+                            ? null
+                            : _send,
+                        icon: sending || busySticker
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.send_rounded),
+                      );
+                    },
+                  ),
+                ],
+              ),
           ],
         ),
+      ),
+    );
+  }
+
+  String _recordLabel(Duration value) {
+    final minutes = value.inMinutes.toString().padLeft(2, '0');
+    final seconds = (value.inSeconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
+  }
+
+  Widget _recordingBar() {
+    return Container(
+      margin: const EdgeInsets.only(right: 4, top: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFF241416),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF5A2228)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.fiber_manual_record, color: Colors.redAccent, size: 14),
+          const SizedBox(width: 8),
+          Text(
+            _recordLabel(_recordDuration),
+            style: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 14,
+            ),
+          ),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Запись голосового…',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Отменить',
+            visualDensity: VisualDensity.compact,
+            onPressed: _cancelRecording,
+            icon: const Icon(Icons.delete_outline_rounded, color: muted),
+          ),
+          IconButton(
+            tooltip: 'Отправить',
+            visualDensity: VisualDensity.compact,
+            onPressed: _finishRecording,
+            icon: const Icon(Icons.send_rounded, color: Colors.lightBlueAccent),
+          ),
+        ],
       ),
     );
   }
@@ -2134,53 +2454,4 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 }
 
-/// Виджет вложения видео в чате.
-class _VideoAttachment extends StatefulWidget {
-  const _VideoAttachment({required this.url, required this.mine});
 
-  final String url;
-  final bool mine;
-
-  @override
-  State<_VideoAttachment> createState() => _VideoAttachmentState();
-}
-
-class _VideoAttachmentState extends State<_VideoAttachment> {
-  late VideoPlayerController _controller;
-  bool _isInitialized = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
-    _controller.addListener(() {
-      if (mounted) {
-        setState(() => _isInitialized = _controller.value.isInitialized);
-      }
-    });
-    _initialize();
-  }
-
-  Future<void> _initialize() async {
-    await _controller.initialize();
-    if (mounted) setState(() {});
-    await _controller.play();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (!_isInitialized) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 1.5));
-    }
-    return AspectRatio(
-      aspectRatio: _controller.value.aspectRatio,
-      child: VideoPlayer(_controller),
-    );
-  }
-}
