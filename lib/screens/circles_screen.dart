@@ -5,7 +5,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../util.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 import 'chat_screen.dart';
 import 'profile_screen.dart';
 
@@ -220,7 +220,7 @@ class _CirclesTabState extends State<CirclesTab> {
           if (loading && items.isEmpty)
             const Padding(
               padding: EdgeInsets.all(30),
-              child: Center(child: NeoLoader(height: 96)),
+              child: AppSpinner(),
             ),
           if (error != null && items.isEmpty)
             Container(
@@ -954,7 +954,7 @@ class _CircleScreenState extends State<CircleScreen> {
     final c = circle;
     Widget body;
     if (c == null && loading) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (c == null) {
       body = Center(
         child: Padding(
@@ -1684,7 +1684,7 @@ class _CircleRequestsSheetState extends State<CircleRequestsSheet> {
 
   Widget _body() {
     if (loading && items.isEmpty) {
-      return const Center(child: NeoLoader(height: 108));
+      return const AppSpinner();
     }
     if (error != null && items.isEmpty) {
       return Center(
@@ -1825,7 +1825,7 @@ class _CircleUsersSheetState extends State<CircleUsersSheet> {
     final height = MediaQuery.of(context).size.height * 0.7;
     Widget body;
     if (loading) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (error != null) {
       body = Center(
         child: Padding(
