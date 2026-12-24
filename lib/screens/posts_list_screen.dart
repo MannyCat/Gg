@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../util.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/post_card.dart';
 
 /// Универсальный список публикаций (профиль, закладки, кружок).
@@ -84,7 +84,7 @@ class _PostsListScreenState extends State<PostsListScreen> {
   Widget build(BuildContext context) {
     Widget body;
     if (loading && posts.isEmpty) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (error != null && posts.isEmpty) {
       body = Center(
         child: Padding(
