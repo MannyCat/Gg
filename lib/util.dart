@@ -283,7 +283,8 @@ bool isVideoUrl(String url) {
 
 bool isAudioLink(String url) {
   if (url.isEmpty) return false;
-  final path = url.split('?').first.toLowerCase();
+  if (url.contains('#voice')) return true;
+  final path = url.split(RegExp(r'[?#]')).first.toLowerCase();
   return path.endsWith('.m4a') ||
       path.endsWith('.mp3') ||
       path.endsWith('.ogg') ||
