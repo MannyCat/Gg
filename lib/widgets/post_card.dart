@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'package:video_player/video_player.dart';
+
 import '../api.dart';
 import '../screens/comments_sheet.dart';
 import '../screens/profile_screen.dart';
 import '../util.dart';
 import 'image_viewer.dart';
-import 'neo_loader.dart';
+import 'app_spinner.dart';
 
 class PostCard extends StatefulWidget {
   const PostCard({
@@ -345,12 +347,27 @@ class _PostCardState extends State<PostCard> {
     );
   }
 
+  void _showVideoPlayer(BuildContext context, String url) {
+    showDialog<void>(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: _VideoPlayerWidget(url: url),
+        ),
+      ),
+    );
+  }
+
   // ---------- построение ----------
 
   @override
   Widget build(BuildContext context) {
     final images = postMedia(post);
     final thumb = postThumb(post);
+    final isVideo = thumb != null && isVideoUrl(thumb);
     final date = timeAgo(post['created_at']);
     final repostComment = text(post, ['repost_comment']);
     final repostNick = text(repostAuthor, ['nickname']);
@@ -493,36 +510,52 @@ class _PostCardState extends State<PostCard> {
               ),
             ),
           if (thumb != null && thumb.isNotEmpty)
-            GestureDetector(
-              onTap: () {
-                if (widget.detail) {
-                  ImageViewer.open(context, images.isEmpty ? thumb : images.first);
-                } else {
-                  _openDetail();
-                }
-              },
-              child: Image.network(
-                thumb,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
-                  height: 220,
-                  color: const Color(0xFF202020),
-                  child: const Center(
-                    child: Icon(Icons.broken_image_outlined, color: muted),
-                  ),
-                ),
-                loadingBuilder: (c, child, progress) => progress == null
-                    ? child
-                    : Container(
-                        height: 260,
+            isVideo
+                ? GestureDetector(
+                    onTap: () {
+                      if (widget.detail) {
+                        _showVideoPlayer(context, thumb);
+                      } else {
+                        _openDetail();
+                      }
+                    },
+                    child: _VideoPlayerWidget(url: thumb),
+                  )
+                : GestureDetector(
+                    onTap: () {
+                      if (widget.detail) {
+                        ImageViewer.open(
+                          context,
+                          images.isEmpty ? thumb : images.first,
+                        );
+                      } else {
+                        _openDetail();
+                      }
+                    },
+                    child: Image.network(
+                      thumb,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        height: 220,
                         color: const Color(0xFF202020),
                         child: const Center(
-                          child: CircularProgressIndicator(strokeWidth: 1.5),
+                          child: Icon(Icons.broken_image_outlined, color: muted),
                         ),
                       ),
-              ),
-            ),
+                      loadingBuilder: (c, child, progress) => progress == null
+                          ? child
+                          : Container(
+                              height: 260,
+                              color: const Color(0xFF202020),
+                              child: const Center(
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.5,
+                                ),
+                              ),
+                            ),
+                    ),
+                  ),
           InkWell(
             onTap: widget.detail ? null : _openDetail,
             child: Padding(
@@ -680,6 +713,56 @@ Future<int?> showComplaintSheet(BuildContext context) {
   );
 }
 
+/// Виджет для отображения видео-плеера миниатюры публикации.
+/// Использует FutureBuilder для безопасной инициализации.
+class _VideoPlayerWidget extends StatefulWidget {
+  const _VideoPlayerWidget({required this.url});
+
+  final String url;
+
+  @override
+  State<_VideoPlayerWidget> createState() => _VideoPlayerWidgetState();
+}
+
+class _VideoPlayerWidgetState extends State<_VideoPlayerWidget> {
+  late VideoPlayerController _controller;
+  bool _isInitialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+    _controller.addListener(() {
+      if (mounted) {
+        setState(() => _isInitialized = _controller.value.isInitialized);
+      }
+    });
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    await _controller.initialize();
+    if (mounted) setState(() {});
+    await _controller.play();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_isInitialized) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 1.5));
+    }
+    return AspectRatio(
+      aspectRatio: _controller.value.aspectRatio,
+      child: VideoPlayer(_controller),
+    );
+  }
+}
 /// Подробный экран публикации: GET /p/{url}, просмотр и комментарии.
 class PostDetailScreen extends StatefulWidget {
   const PostDetailScreen({
@@ -761,7 +844,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     final p = post;
     Widget body;
     if (p == null && loading) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (p == null) {
       body = Center(
         child: Padding(
