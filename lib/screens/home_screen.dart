@@ -8,7 +8,7 @@ import '../api.dart';
 import '../app_info.dart';
 import '../updates.dart';
 import '../util.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/post_card.dart';
 import '../widgets/update_ui.dart';
 import 'circles_screen.dart';
@@ -532,7 +532,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (loadingFeed && posts.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(30),
-                child: Center(child: NeoLoader(height: 96)),
+                child: AppSpinner(),
               ),
             if (feedError != null)
               Container(
@@ -608,7 +608,7 @@ class _HomeScreenState extends State<HomeScreen> {
             if (loadingEvents && events.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(30),
-                child: Center(child: NeoLoader(height: 96)),
+                child: AppSpinner(),
               )
             else if (events.isEmpty)
               const Padding(
@@ -689,7 +689,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         );
       }
-      return const Center(child: NeoLoader(height: 120));
+      return const AppSpinner();
     }
     final name = text(u, ['name', 'nickname'], 'Мой профиль');
     final nick = text(u, ['nickname']);
@@ -834,7 +834,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return const [
         Padding(
           padding: EdgeInsets.symmetric(vertical: 18),
-          child: Center(child: NeoLoader(height: 84, caption: 'публикации')),
+          child: AppSpinner(),
         ),
       ];
     }
