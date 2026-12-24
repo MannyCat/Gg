@@ -36,8 +36,18 @@ Grustnogram Neo 0.11.9
   * тестовое сообщение удалено через меню «Удалить» (DELETE
     /circles/message/<id> -> 200), тестовые пробные сообщения также
     удалены.
-- Публикация 0.11.9 в GitHub Releases ожидает загрузки изменений в
-  MannyCat/Gg (нет действующего токена GitHub).
+- Публикация 0.11.9: GitHub Actions run 51532945226 (тег v0.11.9,
+  Flutter 3.50.3, head 7e87453b437f) завершён успешно, все шаги
+  зелёные, включая анализ и сборку APK. GitHub Release v0.11.9
+  (id 495755880): https://github.com/MannyCat/Gg/releases/tag/v0.11.9
+  Ассет grustnogram-neo-0.11.9.apk — 58 135 357 байт, SHA-256
+  72a766e23a0b23a7ecc846827c80bca0b5ef1cae4f113f3291f59d2e930de91c,
+  versionCode 24, versionName 0.11.9, minSdk 24, targetSdk 36, подпись
+  CN=Grustnogram Neo (SHA-256 56:6B:63:...:E0:53). CI-APK скачан по
+  ссылке релиза, размер и SHA-256 совпали, установлен на телефон
+  поверх локальной сборки (adb install -r -> Success). Анонимный
+  releases/latest возвращает v0.11.9; текст релиза на русском
+  («Что добавлено» / «Что исправлено»).
 
 ЧТО НОВОГО В 0.11.8:
 - Встроенное воспроизведение видео VK по ссылке в сообщениях чата и
