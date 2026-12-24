@@ -5,12 +5,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'package:video_player/video_player.dart';
+
 import '../api.dart';
 import '../stickers.dart';
 import '../util.dart';
 import '../vk_stickers.dart';
 import '../widgets/image_viewer.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/post_card.dart';
 import '../widgets/reaction_image.dart';
 import '../widgets/vk_sticker_sheet.dart';
@@ -1062,7 +1064,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     Widget body;
     if (loading && items.isEmpty) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (error != null && items.isEmpty) {
       body = Center(
         child: Padding(
@@ -1601,6 +1603,10 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
+    // Check video BEFORE image — VK video URLs must not fall into image branch
+    if (url != null && isVideoUrl(url)) {
+      return _VideoAttachment(url: url, mine: mine);
+    }
     if (url != null && (type == 'img' || type.isEmpty || looksLikeImage(url))) {
       return Padding(
         padding: const EdgeInsets.only(top: 6),
@@ -2124,6 +2130,57 @@ class _ChatScreenState extends State<ChatScreen> {
           );
         },
       ),
+    );
+  }
+}
+
+/// Виджет вложения видео в чате.
+class _VideoAttachment extends StatefulWidget {
+  const _VideoAttachment({required this.url, required this.mine});
+
+  final String url;
+  final bool mine;
+
+  @override
+  State<_VideoAttachment> createState() => _VideoAttachmentState();
+}
+
+class _VideoAttachmentState extends State<_VideoAttachment> {
+  late VideoPlayerController _controller;
+  bool _isInitialized = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.networkUrl(Uri.parse(widget.url));
+    _controller.addListener(() {
+      if (mounted) {
+        setState(() => _isInitialized = _controller.value.isInitialized);
+      }
+    });
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    await _controller.initialize();
+    if (mounted) setState(() {});
+    await _controller.play();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_isInitialized) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 1.5));
+    }
+    return AspectRatio(
+      aspectRatio: _controller.value.aspectRatio,
+      child: VideoPlayer(_controller),
     );
   }
 }
