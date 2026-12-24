@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../util.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 import 'comments_sheet.dart';
 
 /// Вкладка «Секреты»: GET /secrets с фильтрами «Не все», «Все», «Сохранённые».
@@ -270,7 +270,7 @@ class SecretsTabState extends State<SecretsTab> {
           if (loading && items.isEmpty)
             const Padding(
               padding: EdgeInsets.all(30),
-              child: Center(child: NeoLoader(height: 96)),
+              child: AppSpinner(),
             ),
           if (error != null && items.isEmpty)
             _errorBox(error!, reload),
@@ -866,7 +866,7 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
     final s = secret;
     Widget body;
     if (s == null && loading) {
-      body = const Center(child: NeoLoader(height: 108));
+      body = const AppSpinner();
     } else if (s == null) {
       body = Center(
         child: Padding(
