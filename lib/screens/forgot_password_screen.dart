@@ -12,7 +12,7 @@ class ForgotPasswordScreen extends StatefulWidget {
 }
 
 class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
-  final emailController = TextEditingController();
+  final email = TextEditingController();
   bool busy = false;
   bool sent = false;
   String? error;
@@ -24,8 +24,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       error = null;
     });
     try {
-      await Api.forgotPassword(emailController.text.trim());
-      setState(() => sent = true);
+      await Api.forgotPassword(email.text.trim());
+      if (mounted) setState(() => sent = true);
     } catch (e) {
       if (mounted) setState(() => error = cleanError(e));
     } finally {
@@ -35,7 +35,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
 
   @override
   void dispose() {
-    emailController.dispose();
+    email.dispose();
     super.dispose();
   }
 
@@ -62,78 +62,98 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   ),
                   const SizedBox(height: 7),
                   const Text(
-                    'Восстановление пароля',
-                    style: TextStyle(fontSize: 10, letterSpacing: 3, color: muted),
+                    'ВОССТАНОВЛЕНИЕ ПАРОЛЯ',
+                    style:
+                        TextStyle(fontSize: 10, letterSpacing: 3, color: muted),
                   ),
                   const SizedBox(height: 52),
                   if (!sent) ...[
                     const Text(
-                      'Введите ваш email',
-                      style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
+                      'Забыли пароль?',
+                      style:
+                          TextStyle(fontSize: 28, fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 8),
+                    const Text('Укажи почту, и мы пришлём инструкцию',
+                        style: TextStyle(color: muted)),
+                    const SizedBox(height: 28),
                     TextField(
-                      controller: emailController,
-                      decoration: const InputDecoration(
-                        border: InputBorder.none,
-                        hintText: 'your@email.com',
-                        prefixIcon: Icon(Icons.email_outlined, color: muted),
-                      ),
+                      controller: email,
+                      keyboardType: TextInputType.emailAddress,
+                      autocorrect: false,
+                      onSubmitted: (_) => busy ? null : submit(),
+                      style: const TextStyle(color: Colors.white),
+                      decoration: dec('Электронная почта'),
                     ),
-                    const SizedBox(height: 30),
-                    busy
-                        ? const CircularProgressIndicator()
-                        : SizedBox(
-                            width: double.infinity,
-                            height: 56,
-                            child: FilledButton(
-                              onPressed: submit,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: Colors.white,
-                                foregroundColor: Colors.black,
-                              ),
-                              child: const Text(
-                                'Отправить',
+                    if (error != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 14),
+                        child: Text(error!,
+                            style: const TextStyle(color: Colors.redAccent)),
+                      ),
+                    const SizedBox(height: 22),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 56,
+                      child: FilledButton(
+                        onPressed: busy ? null : submit,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: Colors.black,
+                        ),
+                        child: busy
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Text(
+                                'ОТПРАВИТЬ',
                                 style: TextStyle(
                                   fontWeight: FontWeight.w800,
                                   letterSpacing: 1.5,
                                 ),
                               ),
-                            ),
-                          ),
-                    if (error != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        error!,
-                        style: const TextStyle(color: Colors.redAccent),
                       ),
-                    ],
+                    ),
                   ] else ...[
                     const Text(
-                      'Письмо с инструкцией отправлено. '
-                      'Проверьте ваш email.',
-                      style: TextStyle(color: Colors.white70),
+                      'Письмо с инструкцией отправлено',
+                      style:
+                          TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 30),
-                    ElevatedButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                      },
-                      child: const Text('Назад к входу'),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Проверь указанную почту — мы отправили ссылку для '
+                      'восстановления пароля.',
+                      style: TextStyle(color: muted, height: 1.5),
                     ),
                   ],
+                  const SizedBox(height: 20),
+                  Center(
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text(
+                        'Назад ко входу',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 30),
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                    },
-                    child: const Text('Назад'),
+                  const Center(
+                    child: Text(
+                      'НЕОФИЦИАЛЬНЫЙ КЛИЕНТ',
+                      style: TextStyle(
+                        color: Colors.white30,
+                        fontSize: 9,
+                        letterSpacing: 1.5,
+                      ),
+                    ),
                   ),
                 ],
               ),
             ),
           ),
         ),
-      ),
-  );
+      );
 }
