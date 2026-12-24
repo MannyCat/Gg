@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../util.dart';
-import '../widgets/neo_loader.dart';
+import '../widgets/app_spinner.dart';
 
 Future<void> showCommentsSheet(
   BuildContext context, {
@@ -530,7 +530,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
 
   Widget _listBody() {
     if (loading && rows.isEmpty) {
-      return const Center(child: NeoLoader(height: 84));
+      return const AppSpinner();
     }
     if (error != null && rows.isEmpty) {
       return Center(
