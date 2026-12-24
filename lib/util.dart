@@ -281,6 +281,20 @@ bool isVideoUrl(String url) {
   return isFileVideo || isPlatformVideo;
 }
 
+bool isAudioLink(String url) {
+  if (url.isEmpty) return false;
+  final path = url.split('?').first.toLowerCase();
+  return path.endsWith('.m4a') ||
+      path.endsWith('.mp3') ||
+      path.endsWith('.ogg') ||
+      path.endsWith('.opus') ||
+      path.endsWith('.aac') ||
+      path.endsWith('.wav') ||
+      path.endsWith('.amr') ||
+      path.endsWith('.flac') ||
+      path.endsWith('.weba');
+}
+
 // ---------- поля публикаций ----------
 
 String postId(Map p) => text(p, ['id', 'post_id']);
