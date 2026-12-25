@@ -46,6 +46,9 @@ class VideoSource {
 
 bool isDirectVideoLink(String url) {
   if (url.isEmpty) return false;
+  // Видео, загруженные из чата Neo, помечаются `#video` (как голосовые
+  // `#voice`): так ссылка распознаётся даже без расширения файла.
+  if (url.contains('#video')) return true;
   final path = url.split('?').first.toLowerCase();
   return path.endsWith('.mp4') ||
       path.endsWith('.m4v') ||
@@ -217,10 +220,34 @@ Future<VideoSource> resolveVkVideo(String pageUrl) {
   return future;
 }
 
+String? _vkReason(dynamic decoded) {
+  if (decoded is! Map) return null;
+  final payload = decoded['payload'];
+  if (payload is! List || payload.length < 2) return null;
+  final items = payload[1];
+  if (items is! List) return null;
+  for (final item in items) {
+    if (item is! String) continue;
+    var message = _fixLegacy(item).trim();
+    if (message.length >= 2 &&
+        message.startsWith('"') &&
+        message.endsWith('"')) {
+      message = message
+          .substring(1, message.length - 1)
+          .replaceAll(r'\"', '"')
+          .trim();
+    }
+    if (message.isEmpty || message.length > 240) continue;
+    if (RegExp(r'[А-Яа-яA-Za-z]').hasMatch(message)) return message;
+  }
+  return null;
+}
+
 Future<VideoSource> _fetchVkVideo(
   ({int owner, int id}) ref,
   String pageUrl,
 ) async {
+  final list = Uri.tryParse(pageUrl)?.queryParameters['list'] ?? '';
   final response = await http
       .post(
         Uri.parse('https://vk.com/al_video.php'),
@@ -234,6 +261,7 @@ Future<VideoSource> _fetchVkVideo(
           'act': 'show',
           'al': '1',
           'video': '${ref.owner}_${ref.id}',
+          if (list.isNotEmpty) 'list': list,
         },
       )
       .timeout(const Duration(seconds: 20));
@@ -280,8 +308,9 @@ Future<VideoSource> _fetchVkVideo(
     }
   }
   if (sources.isEmpty) {
-    throw const VkVideoException(
-      'VK не отдал ссылку на видео. Возможно, видео удалено или закрыто.',
+    throw VkVideoException(
+      _vkReason(decoded) ??
+          'VK не отдал ссылку на видео. Возможно, видео удалено или закрыто.',
     );
   }
   final posterMatch = RegExp(
@@ -326,7 +355,8 @@ Future<VideoSource> resolveVideoSource(String url) async {
   final trimmed = url.trim();
   if (isVkVideoLink(trimmed)) return resolveVkVideo(trimmed);
   if (isDirectVideoLink(trimmed)) {
-    return VideoSource(pageUrl: trimmed, directUrl: trimmed);
+    final direct = trimmed.split('#').first;
+    return VideoSource(pageUrl: direct, directUrl: direct);
   }
   throw const VkVideoException('Этот формат видео пока не поддерживается.');
 }

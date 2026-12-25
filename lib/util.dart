@@ -248,6 +248,7 @@ bool looksLikeImage(String url) {
 
 bool isVideoUrl(String url) {
   if (url.isEmpty) return false;
+  if (url.contains('#video')) return true;
   final path = url.split('?').first.toLowerCase();
   // Check file extensions
   final isFileVideo = path.endsWith('.mp4') ||

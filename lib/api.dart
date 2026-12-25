@@ -348,18 +348,22 @@ class Api {
     );
   }
 
-  /// Загрузка готовых байтов изображения на media.grustnogram.ru.
+  /// Загрузка готовых байтов на media.grustnogram.ru.
+  ///
+  /// [video] включает определение видеотипов (`video/mp4` и т. п.).
   static Future<Map<String, dynamic>> _uploadBytes(
     String url,
     List<int> bytes,
-    String filename,
-  ) async {
+    String filename, {
+    bool video = false,
+    Duration? timeout,
+  }) async {
     final token = await storage.read(key: 'access_token');
     if (token == null || token.isEmpty) {
       throw ApiException('Сессия завершена. Войдите снова.',
           status: 401, unauthorized: true);
     }
-    final file = imageUploadInfo(bytes, filename);
+    final file = imageUploadInfo(bytes, filename, video: video);
     final req = http.MultipartRequest('POST', Uri.parse(url));
     req.headers.addAll({
       'accept': 'application/json, text/plain, */*',
@@ -372,13 +376,13 @@ class Api {
       filename: file.filename,
       contentType: file.contentType,
     ));
-    final streamed = await req.send().timeout(_uploadTimeout);
+    final streamed = await req.send().timeout(timeout ?? _uploadTimeout);
     final response = await http.Response.fromStream(streamed);
     debugPrint('[upload] ${Uri.parse(url).path} -> ${response.statusCode}');
     return _decode(response);
   }
 
-  /// MIME-тип и имя файла для загрузки изображения.
+  /// MIME-тип и имя файла для загрузки изображения, аудио или видео.
   ///
   /// `MultipartFile.fromBytes` по умолчанию отправляет
   /// `application/octet-stream`; сервер загрузки, как и браузер, ждёт
@@ -386,23 +390,31 @@ class Api {
   /// байтов, расширение — по нему же (или по имени, если сигнатуры нет).
   static ({http.MediaType contentType, String filename}) imageUploadInfo(
     List<int> bytes,
-    String filename,
-  ) {
+    String filename, {
+    bool video = false,
+  }) {
     final sniffed = _sniffImageExt(bytes);
     final nameExt = _extOf(filename);
-    final ext = sniffed ?? nameExt;
-    final type = _imageMime(ext) ??
+    var ext = sniffed ?? nameExt;
+    if (video && _videoMime(ext) == null) ext = 'mp4';
+    final type = (video ? _videoMime(ext) : null) ??
+        _imageMime(ext) ??
         _audioMime(ext) ??
+        (video ? _videoMime(ext) : null) ??
         http.MediaType('application', 'octet-stream');
 
     var name = filename.trim().replaceAll('\\', '/');
     final slash = name.lastIndexOf('/');
     if (slash >= 0) name = name.substring(slash + 1);
-    if (name.isEmpty) name = 'photo';
+    if (name.isEmpty) name = video ? 'video' : 'photo';
     if (sniffed != null) {
       final dot = name.lastIndexOf('.');
       if (dot > 0) name = name.substring(0, dot);
       name = '$name.${sniffed == 'jpeg' ? 'jpg' : sniffed}';
+    } else if (video && _videoMime(_extOf(name)) == null) {
+      final dot = name.lastIndexOf('.');
+      if (dot > 0) name = name.substring(0, dot);
+      name = '$name.mp4';
     }
     return (contentType: type, filename: name);
   }
@@ -487,6 +499,24 @@ class Api {
       case 'heic':
       case 'heif':
         return http.MediaType('image', 'heic');
+    }
+    return null;
+  }
+
+  static http.MediaType? _videoMime(String? ext) {
+    switch (ext) {
+      case 'mp4':
+        return http.MediaType('video', 'mp4');
+      case 'm4v':
+        return http.MediaType('video', 'x-m4v');
+      case 'webm':
+        return http.MediaType('video', 'webm');
+      case 'mov':
+        return http.MediaType('video', 'quicktime');
+      case '3gp':
+        return http.MediaType('video', '3gpp');
+      case 'mkv':
+        return http.MediaType('video', 'x-matroska');
     }
     return null;
   }
@@ -1254,6 +1284,49 @@ class Api {
       }
     }
     throw lastError ?? ApiException('Не удалось загрузить аудио.');
+  }
+
+  /// Загрузка видео из галереи для отправки в чат.
+  ///
+  /// У сервера нет отдельного видеозагрузчика: пробуем общий `cors.php`
+  /// и звуковой `cors_sound.php`. Если сервер принимает файл, возвращается
+  /// ссылка, которую чат отправляет текстом с пометкой `#video` — так же,
+  /// как голосовые (`#voice`). `cors_msg.php` не пробуем: он принимает
+  /// только изображения. При ошибке формата пробуем имя `video.mp4`.
+  static Future<Map<String, dynamic>> uploadMessageVideo(
+    List<int> bytes, {
+    String filename = 'video.mp4',
+  }) async {
+    final cleanName = filename.trim();
+    final ext = _extOf(cleanName);
+    final names = <String>[
+      cleanName.isEmpty ? 'video.mp4' : cleanName,
+      if (ext != 'mp4') 'video.mp4',
+    ];
+    Object? lastError;
+    for (final endpoint in const [media, mediaSound]) {
+      for (final name in names) {
+        try {
+          final response = await _uploadBytes(
+            endpoint,
+            bytes,
+            name,
+            video: true,
+            timeout: const Duration(seconds: 240),
+          );
+          final url = _audioUploadUrl(payload(response));
+          if (url.isEmpty) {
+            throw ApiException('Сервис загрузки не вернул ссылку на видео.');
+          }
+          return {'url': url};
+        } catch (e) {
+          lastError = e;
+          if (e is ApiException && e.unauthorized) rethrow;
+          if (!_isFormatError(e) && e is! ApiException) continue;
+        }
+      }
+    }
+    throw lastError ?? ApiException('Не удалось загрузить видео.');
   }
 }
 

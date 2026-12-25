@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -36,6 +37,23 @@ class _HomeScreenState extends State<HomeScreen> {
     MapEntry('grustober', 'Грустябрь'),
   ];
 
+  /// Грустные названия месяцев для строки рядом с «neo.».
+  /// Порядок строго по номерам месяцев: январь … декабрь.
+  static const sadMonths = <String>[
+    'Леньварь',
+    'Депресняль',
+    'Мрарт',
+    'Сопрель',
+    'Рыдай',
+    'Плакунь',
+    'Грустюль',
+    'Августь',
+    'Грустябрь',
+    'Плактябрь',
+    'Грустноябрь',
+    'Отчаябрь',
+  ];
+
   int tab = 0;
   String feedTab = 'warm';
 
@@ -71,13 +89,40 @@ class _HomeScreenState extends State<HomeScreen> {
   String? get myId =>
       me == null ? null : pick(me!, ['id', 'user_id'])?.toString();
 
+  Timer? _monthTimer;
+
+  String _sadMonthLabel() {
+    final month = DateTime.now().month;
+    return sadMonths[month - 1];
+  }
+
+  void _scheduleMonthSwitch() {
+    _monthTimer?.cancel();
+    final now = DateTime.now();
+    final next = DateTime(now.year, now.month + 1);
+    // Запас в секунду, чтобы после полуночи наступил уже новый месяц.
+    final wait = next.difference(now) + const Duration(seconds: 1);
+    _monthTimer = Timer(wait, () {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleMonthSwitch();
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    _scheduleMonthSwitch();
     _refreshFeed();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkUpdates(silent: true);
     });
+  }
+
+  @override
+  void dispose() {
+    _monthTimer?.cancel();
+    super.dispose();
   }
 
   void _push(Widget page) =>
@@ -369,13 +414,34 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(
-          'neo.',
-          style: GoogleFonts.manrope(
-            fontWeight: FontWeight.w900,
-            fontSize: 29,
-            letterSpacing: -2.5,
-          ),
+        title: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
+          children: [
+            Text(
+              'neo.',
+              style: GoogleFonts.manrope(
+                fontWeight: FontWeight.w900,
+                fontSize: 29,
+                letterSpacing: -2.5,
+              ),
+            ),
+            const SizedBox(width: 9),
+            Flexible(
+              child: Text(
+                _sadMonthLabel(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: GoogleFonts.manrope(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                  color: muted,
+                  letterSpacing: 0.1,
+                ),
+              ),
+            ),
+          ],
         ),
         actions: [
           IconButton(

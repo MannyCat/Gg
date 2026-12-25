@@ -415,7 +415,15 @@ class _CirclesTabState extends State<CirclesTab> {
                 child: Icon(Icons.push_pin_rounded, size: 13, color: muted),
               ),
             Expanded(
-              child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
           ],
         ),
@@ -521,7 +529,15 @@ class _CirclesTabState extends State<CirclesTab> {
       child: ListTile(
         contentPadding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
         leading: avatar(title, radius: 24, url: avatarUrl(c)),
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

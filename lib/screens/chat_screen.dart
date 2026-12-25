@@ -60,6 +60,8 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  static const int _maxVideoBytes = 50 * 1024 * 1024;
+
   final input = TextEditingController();
   final scroll = ScrollController();
   final Map<String, GlobalKey> _messageKeys = {};
@@ -72,6 +74,7 @@ class _ChatScreenState extends State<ChatScreen> {
   List<Map<String, dynamic>> reactions = [];
   Map<String, dynamic>? replyTo;
   Map<String, Object?>? pendingImage;
+  Map<String, Object?>? pendingVideo;
 
   String? myId;
   String? error;
@@ -397,6 +400,62 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  String _videoSizeLabel(Object? raw) {
+    final size = raw is num ? raw.toInt() : int.tryParse('$raw');
+    if (size == null || size <= 0) return '';
+    if (size >= 1024 * 1024) {
+      final mb = size / (1024 * 1024);
+      return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} МБ';
+    }
+    return '${(size / 1024).ceil()} КБ';
+  }
+
+  Future<void> _pickVideo() async {
+    if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
+      return;
+    }
+    try {
+      final video = await ImagePicker().pickVideo(
+        source: ImageSource.gallery,
+      );
+      if (video == null || !mounted) return;
+      final length = await video.length();
+      if (length <= 0) {
+        if (mounted) snack(context, 'Не удалось прочитать видео.');
+        return;
+      }
+      if (length > _maxVideoBytes) {
+        if (mounted) {
+          snack(context, 'Видео слишком большое (максимум 50 МБ).');
+        }
+        return;
+      }
+      setState(() => uploading = true);
+      final bytes = await video.readAsBytes();
+      final name = video.name.trim().isEmpty ? 'video.mp4' : video.name.trim();
+      final data = await Api.uploadMessageVideo(bytes, filename: name);
+      final url = text(data, ['url']);
+      if (!mounted) return;
+      if (url.isEmpty) {
+        snack(context, 'Сервис загрузки не вернул ссылку на видео.');
+      } else {
+        setState(() {
+          pendingVideo = {
+            'url': url,
+            'name': name,
+            'size': length,
+          };
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        snack(context, 'Не удалось загрузить видео: ${cleanError(e)}');
+      }
+    } finally {
+      if (mounted) setState(() => uploading = false);
+    }
+  }
+
   Future<void> _startRecording() async {
     if (recording ||
         sendingVoice ||
@@ -405,8 +464,8 @@ class _ChatScreenState extends State<ChatScreen> {
         sendingSticker != null) {
       return;
     }
-    if (pendingImage != null) {
-      snack(context, 'Сначала отправьте фото или уберите его из вложения.');
+    if (pendingImage != null || pendingVideo != null) {
+      snack(context, 'Сначала отправьте вложение или уберите его.');
       return;
     }
     FocusScope.of(context).unfocus();
@@ -598,7 +657,19 @@ class _ChatScreenState extends State<ChatScreen> {
     if (sending || uploading || sendingSticker != null || recording || sendingVoice) {
       return;
     }
-    final body = input.text.trim();
+    final typed = input.text.trim();
+    var body = typed;
+    final video = pendingVideo;
+    if (video != null) {
+      final url = text(video, ['url']);
+      if (url.isNotEmpty) {
+        // Сервер не хранит видео во вложениях — отправляем ссылку текстом
+        // с пометкой #video, как голосовые (#voice). Чат Neo распознаёт
+        // такую ссылку и показывает видеоплеер прямо в пузыре.
+        final link = url.contains('#video') ? url : '$url#video';
+        body = typed.isEmpty ? link : '$typed\n$link';
+      }
+    }
     final attachments = <Map<String, Object?>>[];
     if (pendingImage != null) attachments.add(Map<String, Object?>.from(pendingImage!));
     if (body.isEmpty && attachments.isEmpty) return;
@@ -611,6 +682,7 @@ class _ChatScreenState extends State<ChatScreen> {
         setState(() {
           replyTo = null;
           pendingImage = null;
+          pendingVideo = null;
           showStickers = false;
         });
       }
@@ -678,8 +750,8 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _sendVkSticker(int id, {bool withCaption = true}) async {
     if (sendingSticker != null || sending || uploading) return;
-    if (pendingImage != null) {
-      snack(context, 'Сначала отправьте фото или уберите его из вложения.');
+    if (pendingImage != null || pendingVideo != null) {
+      snack(context, 'Сначала отправьте вложение или уберите его.');
       return;
     }
     setState(() => sendingSticker = 'vk:$id');
@@ -1196,7 +1268,16 @@ class _ChatScreenState extends State<ChatScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(
+            widget.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+            ),
+          ),
           if (online.isNotEmpty)
             Text(
               online,
@@ -1231,6 +1312,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     label.isEmpty ? widget.title : label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                    ),
                   ),
                   Text(
                     online.isEmpty ? '@$nick' : '@$nick · $online',
@@ -2069,6 +2155,139 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  Future<void> _openAttachSheet() async {
+    if (uploading ||
+        sending ||
+        sendingSticker != null ||
+        recording ||
+        sendingVoice) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: panel,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: muted.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  _attachOption(
+                    sheetContext,
+                    icon: Icons.image_outlined,
+                    label: 'Фото',
+                    value: 'photo',
+                  ),
+                  _attachOption(
+                    sheetContext,
+                    icon: Icons.video_library_outlined,
+                    label: 'Видео',
+                    value: 'video',
+                  ),
+                  _attachOption(
+                    sheetContext,
+                    label: 'Стикер VK',
+                    value: 'vk',
+                    vk: true,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'photo') {
+      await _pickImage();
+    } else if (action == 'video') {
+      await _pickVideo();
+    } else if (action == 'vk') {
+      await _openVkStickers();
+    }
+  }
+
+  Widget _attachOption(
+    BuildContext sheetContext, {
+    IconData? icon,
+    required String label,
+    required String value,
+    bool vk = false,
+  }) {
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.pop(sheetContext, value),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 54,
+                height: 54,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: soft,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: vk
+                    ? Container(
+                        width: 28,
+                        height: 28,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0077FF),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          'VK',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.4,
+                          ),
+                        ),
+                      )
+                    : Icon(
+                        icon ?? Icons.attach_file_rounded,
+                        size: 26,
+                        color: Colors.white,
+                      ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _composer() {
     final reply = replyTo;
     final busySticker = sendingSticker != null;
@@ -2081,6 +2300,7 @@ class _ChatScreenState extends State<ChatScreen> {
           children: [
             if (reply != null) _replyBanner(reply),
             if (pendingImage != null) _pendingImageBanner(),
+            if (pendingVideo != null) _pendingVideoBanner(),
             if (!showStickers && !recording && _suggestions.isNotEmpty)
               _suggestionsBar(),
             if (showStickers) _stickerBar(),
@@ -2091,16 +2311,17 @@ class _ChatScreenState extends State<ChatScreen> {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   IconButton(
+                    tooltip: 'Прикрепить',
                     onPressed: uploading || sending || busySticker || sendingVoice
                         ? null
-                        : _pickImage,
+                        : _openAttachSheet,
                     icon: uploading
                         ? const SizedBox(
                             width: 18,
                             height: 18,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
-                        : const Icon(Icons.image_outlined),
+                        : const Icon(Icons.attach_file_rounded),
                   ),
                   IconButton(
                     onPressed: sendingVoice ? null : _toggleStickers,
@@ -2108,30 +2329,6 @@ class _ChatScreenState extends State<ChatScreen> {
                       showStickers
                           ? Icons.keyboard_alt_outlined
                           : Icons.emoji_emotions_outlined,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Стикеры VK',
-                    onPressed: sending || uploading || busySticker || sendingVoice
-                        ? null
-                        : _openVkStickers,
-                    icon: Container(
-                      width: 24,
-                      height: 24,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0077FF),
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: const Text(
-                        'VK',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: -0.4,
-                        ),
-                      ),
                     ),
                   ),
                   Expanded(
@@ -2160,7 +2357,9 @@ class _ChatScreenState extends State<ChatScreen> {
                           ),
                         );
                       }
-                      if (value.text.trim().isEmpty) {
+                      if (value.text.trim().isEmpty &&
+                          pendingImage == null &&
+                          pendingVideo == null) {
                         return IconButton(
                           tooltip: 'Голосовое сообщение',
                           onPressed: uploading || sending || busySticker
@@ -2301,6 +2500,51 @@ class _ChatScreenState extends State<ChatScreen> {
           IconButton(
             visualDensity: VisualDensity.compact,
             onPressed: () => setState(() => pendingImage = null),
+            icon: const Icon(Icons.close, size: 18, color: muted),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pendingVideoBanner() {
+    final video = pendingVideo ?? <String, dynamic>{};
+    final name = text(video, ['name']);
+    final size = _videoSizeLabel(video['size']);
+    final label = [
+      name.isEmpty ? 'Видео прикреплено' : name,
+      if (size.isNotEmpty) size,
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 8),
+      child: Row(
+        children: [
+          Container(
+            width: 52,
+            height: 52,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: soft,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(
+              Icons.videocam_outlined,
+              color: muted,
+              size: 26,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => pendingVideo = null),
             icon: const Icon(Icons.close, size: 18, color: muted),
           ),
         ],
