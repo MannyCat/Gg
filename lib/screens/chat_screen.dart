@@ -9,6 +9,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
 import '../api.dart';
+import '../local_store.dart';
+import '../outbox.dart';
+import '../realtime.dart';
+import '../settings.dart';
 import '../stickers.dart';
 import '../util.dart';
 import '../vk_stickers.dart';
@@ -60,10 +64,14 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  static const int _maxVideoBytes = 50 * 1024 * 1024;
+  /// Сервер загрузки (`cors_sound.php`) принимает файлы не больше
+  /// 20 000 000 байт; более крупные отклоняет с «Too big file, dude».
+  static const int _maxVideoBytes = 20000000;
+  static const int _maxPhotos = 10;
 
   final input = TextEditingController();
   final scroll = ScrollController();
+  final _searchInput = TextEditingController();
   final Map<String, GlobalKey> _messageKeys = {};
   Timer? timer;
 
@@ -73,7 +81,7 @@ class _ChatScreenState extends State<ChatScreen> {
   List<Map<String, dynamic>> items = [];
   List<Map<String, dynamic>> reactions = [];
   Map<String, dynamic>? replyTo;
-  Map<String, Object?>? pendingImage;
+  final List<Map<String, Object?>> pendingImages = [];
   Map<String, Object?>? pendingVideo;
 
   String? myId;
@@ -81,6 +89,9 @@ class _ChatScreenState extends State<ChatScreen> {
   bool loading = true;
   bool sending = false;
   bool uploading = false;
+  String _uploadLabel = '';
+  double _uploadProgress = 0;
+  DateTime _lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool loadingMore = false;
   bool loadingReactions = false;
   bool loadedOlder = false;
@@ -101,6 +112,24 @@ class _ChatScreenState extends State<ChatScreen> {
   Duration _recordDuration = Duration.zero;
   String? _recordPath;
 
+  // Прокрутка: кнопка «вниз» и разделитель «Новые сообщения».
+  bool _showDown = false;
+  int _unseen = 0;
+  String? _newDividerId;
+
+  // Поиск по чату.
+  bool _searchMode = false;
+  List<String> _searchHits = [];
+  int _searchIndex = -1;
+  String? _searchHitId;
+
+  // Черновик и realtime.
+  Timer? _draftTimer;
+  Timer? _realtimeRefresh;
+  VoidCallback? _realtimeUnsub;
+  String? _watchedChatId;
+  bool _offline = false;
+
   @override
   void initState() {
     super.initState();
@@ -108,15 +137,27 @@ class _ChatScreenState extends State<ChatScreen> {
     _recipientId = widget.recipientId;
     _onlineLabel = widget.onlineLabel;
     input.addListener(_onInputChanged);
+    scroll.addListener(_onScroll);
+    neoOutboxCount.addListener(_onOutboxChanged);
     _loadStickerState();
     _loadMe();
+    _restoreDraft();
     _loadFirst();
     if (widget.circleChat) _loadCircleInfo();
-    // Автообновление раз в 10 секунд, пока открыт чат.
+    _bindRealtime();
+    // Автообновление раз в 10 секунд, пока открыт чат (запасной вариант,
+    // если realtime-канал недоступен).
     timer = Timer.periodic(const Duration(seconds: 10), (_) {
       if (mounted && !sending && !_isZero(_circleId)) {
         _refresh(silent: true);
       }
+    });
+    Timer.run(() {
+      if (!mounted) return;
+      Outbox.flush().then((sent) {
+        if (sent > 0 && mounted) _refresh(silent: true);
+      });
+      Outbox.refreshCount();
     });
   }
 
@@ -124,6 +165,14 @@ class _ChatScreenState extends State<ChatScreen> {
   void dispose() {
     timer?.cancel();
     _recordTimer?.cancel();
+    _draftTimer?.cancel();
+    _realtimeRefresh?.cancel();
+    _unbindRealtime();
+    if (neoActiveChatId.value == _circleId.toString()) {
+      neoActiveChatId.value = null;
+    }
+    neoOutboxCount.removeListener(_onOutboxChanged);
+    _saveDraft();
     final recorder = _recorder;
     _recorder = null;
     if (recorder != null) {
@@ -135,8 +184,118 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     input.removeListener(_onInputChanged);
     input.dispose();
+    _searchInput.dispose();
+    scroll.removeListener(_onScroll);
     scroll.dispose();
     super.dispose();
+  }
+
+  // ---------- черновики ----------
+
+  String get _draftKey {
+    if (!_isZero(_circleId)) return 'draft_c_$_circleId';
+    final rid = _recipientId;
+    if (rid != null && rid.toString().isNotEmpty) return 'draft_u_$rid';
+    return '';
+  }
+
+  Future<void> _restoreDraft() async {
+    final key = _draftKey;
+    if (key.isEmpty) return;
+    final saved = await LocalStore.read(key);
+    if (!mounted || saved is! Map) return;
+    final value = saved['text'];
+    if (value is! String || value.isEmpty) return;
+    // Не затираем то, что пользователь уже успел напечатать.
+    if (input.text.isNotEmpty) return;
+    input.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+  }
+
+  void _scheduleDraftSave() {
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 500), _saveDraft);
+  }
+
+  void _saveDraft() {
+    final key = _draftKey;
+    if (key.isEmpty) return;
+    final value = input.text;
+    if (value.trim().isEmpty) {
+      LocalStore.remove(key);
+    } else {
+      LocalStore.write(key, {'text': value, 'ts': DateTime.now().millisecondsSinceEpoch});
+    }
+  }
+
+  // ---------- realtime ----------
+
+  void _bindRealtime() {
+    if (_isZero(_circleId)) return;
+    final id = _circleId.toString();
+    if (_watchedChatId == id) return;
+    _unbindRealtime();
+    _watchedChatId = id;
+    neoActiveChatId.value = id;
+    _realtimeUnsub = Realtime.instance.watchChat(
+      id,
+      onMessage: (_) => _onRealtimeEvent(),
+      onReaction: () => _onRealtimeEvent(),
+    );
+    Realtime.instance.start();
+  }
+
+  void _unbindRealtime() {
+    _realtimeUnsub?.call();
+    _realtimeUnsub = null;
+    _watchedChatId = null;
+  }
+
+  void _onRealtimeEvent() {
+    if (!mounted) return;
+    _realtimeRefresh?.cancel();
+    _realtimeRefresh = Timer(const Duration(milliseconds: 250), () {
+      if (mounted && !_isZero(_circleId)) _refresh(silent: true);
+    });
+  }
+
+  void _onOutboxChanged() {
+    if (!mounted) return;
+    final before = _lastOutboxCount;
+    _lastOutboxCount = neoOutboxCount.value;
+    if (before > 0 && neoOutboxCount.value < before) {
+      _refresh(silent: true);
+    } else {
+      setState(() {});
+    }
+  }
+
+  int _lastOutboxCount = 0;
+
+  // ---------- прокрутка ----------
+
+  bool get _atBottom {
+    if (!scroll.hasClients) return true;
+    final pos = scroll.position;
+    return pos.pixels >= pos.maxScrollExtent - 140;
+  }
+
+  void _onScroll() {
+    if (!scroll.hasClients) return;
+    final bottom = _atBottom;
+    if (bottom) {
+      if (_showDown || _unseen > 0 || _newDividerId != null) {
+        setState(() {
+          _showDown = false;
+          _unseen = 0;
+          _newDividerId = null;
+        });
+      }
+    } else if (!_showDown) {
+      setState(() => _showDown = true);
+    }
   }
 
   Future<void> _loadStickerState() async {
@@ -153,6 +312,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _onInputChanged() {
+    _scheduleDraftSave();
     final value = input.text;
     if (value == _lastSuggestedText) return;
     _lastSuggestedText = value;
@@ -240,11 +400,31 @@ class _ChatScreenState extends State<ChatScreen> {
         items = list;
         loadedOlder = false;
         hasMore = list.length >= 50;
+        _offline = false;
+        error = null;
       });
+      LocalStore.saveChat(_circleId, list);
       _markRead();
       _toBottom();
+      _bindRealtime();
     } catch (e) {
-      if (mounted) setState(() => error = cleanError(e));
+      if (!mounted) return;
+      // Нет сети — показываем сохранённую переписку, если она есть.
+      if (isNetworkError(e)) {
+        final cached = await LocalStore.readChat(_circleId);
+        if (!mounted) return;
+        if (cached.isNotEmpty) {
+          setState(() {
+            items = _normalize(cached);
+            loading = false;
+            _offline = true;
+            error = null;
+          });
+          _toBottom();
+          return;
+        }
+      }
+      setState(() => error = cleanError(e));
     } finally {
       if (mounted) setState(() => loading = false);
     }
@@ -258,17 +438,34 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return;
       final list = _normalize(raw);
       final known = items.map(_idOf).toSet();
+      final fresh = list
+          .where((m) =>
+              _idOf(m).isNotEmpty && !known.contains(_idOf(m)) && !_isMine(m))
+          .toList();
       final freshIds = list.map(_idOf).toSet();
       final hasNew = freshIds.any((id) => !known.contains(id));
-      final atBottom = !scroll.hasClients ||
-          scroll.position.pixels >= scroll.position.maxScrollExtent - 140;
+      final atBottom = _atBottom;
       if (!loadedOlder) {
-        if (list.length != items.length ||
+        final changed = list.length != items.length ||
             (list.isNotEmpty &&
                 items.isNotEmpty &&
                 (_idOf(list.last) != _idOf(items.last) ||
-                    _idOf(list.first) != _idOf(items.first)))) {
-          setState(() => items = list);
+                    _idOf(list.first) != _idOf(items.first)));
+        if (changed) {
+          // Сообщения, пришедшие в уже открытую переписку, показываем
+          // разделителем «Новые сообщения», если пользователь не внизу.
+          final divider = (!atBottom && fresh.isNotEmpty)
+              ? (_newDividerId ?? _idOf(fresh.first))
+              : _newDividerId;
+          setState(() {
+            items = list;
+            _offline = false;
+            if (!atBottom && fresh.isNotEmpty) {
+              _unseen += fresh.length;
+              _newDividerId = divider;
+              _showDown = true;
+            }
+          });
         }
       } else if (list.isNotEmpty) {
         final byId = <String, Map<String, dynamic>>{
@@ -280,17 +477,37 @@ class _ChatScreenState extends State<ChatScreen> {
         final merged = byId.values.toList();
         setState(() {
           items = merged;
+          _offline = false;
           _sortItems();
+          if (!atBottom && fresh.isNotEmpty) {
+            _unseen += fresh.length;
+            _newDividerId ??= _idOf(fresh.first);
+            _showDown = true;
+          }
         });
+      } else if (_offline) {
+        setState(() => _offline = false);
       }
-      if (hasNew) {
-        _markRead();
-        if (atBottom) _toBottom();
+      // Обновляем офлайн-копию переписки.
+      if (items.isNotEmpty) LocalStore.saveChat(_circleId, items);
+      if (hasNew && mounted) {
+        if (atBottom) {
+          _markRead();
+          _toBottom();
+        } else if (_unseen > 0 && neoActiveChatId.value == _circleId.toString()) {
+          // Чат открыт, но пользователь листает историю — счётчик новых
+          // сообщений показывается на кнопке «вниз», а не сбрасывается.
+        }
       }
+      // Если в очереди есть сообщения и сеть появилась — отправляем.
+      Outbox.flush().ignore();
       if (error != null && mounted) setState(() => error = null);
     } catch (e) {
-      if (mounted && !silent) {
-        if (items.isEmpty) setState(() => error = cleanError(e));
+      if (mounted) {
+        if (!silent && items.isEmpty) setState(() => error = cleanError(e));
+        if (isNetworkError(e) && items.isNotEmpty && !_offline) {
+          setState(() => _offline = true);
+        }
       }
     }
   }
@@ -331,15 +548,38 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  void _toBottom() {
+  void _toBottom({bool animated = false}) {
+    if (_unseen > 0 || _newDividerId != null || _showDown) {
+      setState(() {
+        _unseen = 0;
+        _newDividerId = null;
+        _showDown = false;
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (scroll.hasClients) {
-        scroll.jumpTo(scroll.position.maxScrollExtent);
+        if (animated) {
+          scroll.animateTo(
+            scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+          );
+        } else {
+          scroll.jumpTo(scroll.position.maxScrollExtent);
+        }
       }
       Future.delayed(const Duration(milliseconds: 120), () {
         if (mounted && scroll.hasClients) {
-          scroll.jumpTo(scroll.position.maxScrollExtent);
+          if (animated) {
+            scroll.animateTo(
+              scroll.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOut,
+            );
+          } else {
+            scroll.jumpTo(scroll.position.maxScrollExtent);
+          }
         }
       });
     });
@@ -367,57 +607,166 @@ class _ChatScreenState extends State<ChatScreen> {
     if (next) await _loadReactions();
   }
 
+  void _onUploadProgress(int sent, int total) {
+    if (!mounted || total <= 0) return;
+    final now = DateTime.now();
+    if (sent < total && now.difference(_lastProgressAt).inMilliseconds < 120) {
+      return;
+    }
+    _lastProgressAt = now;
+    setState(() => _uploadProgress = (sent / total).clamp(0.0, 1.0));
+  }
+
   Future<void> _pickImage() async {
     if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
       return;
     }
+    final remaining = _maxPhotos - pendingImages.length;
+    if (remaining <= 0) {
+      snack(context, 'К сообщению можно прикрепить не больше $_maxPhotos фото.');
+      return;
+    }
     try {
-      final photo = await ImagePicker().pickImage(
-        source: ImageSource.gallery,
+      final photos = await ImagePicker().pickMultiImage(
         imageQuality: 85,
+        limit: remaining,
       );
-      if (photo == null || !mounted) return;
-      setState(() => uploading = true);
-      final data = await Api.uploadMessagePhoto(photo);
-      final url = text(data, ['url']);
-      if (!mounted) return;
-      if (url.isEmpty) {
-        snack(context, 'Сервис загрузки не вернул ссылку.');
-      } else {
+      if (photos.isEmpty || !mounted) return;
+      final selected = photos.take(remaining).toList();
+      setState(() {
+        uploading = true;
+        _uploadLabel = selected.length > 1
+            ? 'Загрузка фото 1 из ${selected.length}'
+            : 'Загрузка фото';
+        _uploadProgress = 0;
+      });
+      var failed = 0;
+      String? lastError;
+      for (var i = 0; i < selected.length; i++) {
+        if (!mounted) return;
         setState(() {
-          pendingImage = {
-            'type': 'img',
-            'url': url,
-            'h': data['h'],
-            'w': data['w'],
-          };
+          _uploadLabel = selected.length > 1
+              ? 'Загрузка фото ${i + 1} из ${selected.length}'
+              : 'Загрузка фото';
+          _uploadProgress = 0;
         });
+        final photo = selected[i];
+        try {
+          final data = await Api.uploadMessagePhoto(
+            photo,
+            onProgress: _onUploadProgress,
+          );
+          final url = text(data, ['url']);
+          if (url.isEmpty) {
+            failed++;
+            continue;
+          }
+          if (!mounted) return;
+          setState(() {
+            pendingImages.add({
+              'type': 'img',
+              'url': url,
+              'h': data['h'],
+              'w': data['w'],
+            });
+          });
+        } catch (e) {
+          failed++;
+          lastError = cleanError(e);
+        }
+      }
+      if (failed > 0 && mounted) {
+        snack(
+          context,
+          failed == selected.length
+              ? 'Не удалось загрузить фото: ${lastError ?? 'неизвестная ошибка'}'
+              : 'Не загружено фото: $failed'
+                  '${lastError == null ? '' : ' ($lastError)'}',
+        );
       }
     } catch (e) {
       if (mounted) snack(context, 'Не удалось загрузить фото: ${cleanError(e)}');
     } finally {
-      if (mounted) setState(() => uploading = false);
+      if (mounted) {
+        setState(() {
+          uploading = false;
+          _uploadLabel = '';
+          _uploadProgress = 0;
+        });
+      }
     }
   }
 
   String _videoSizeLabel(Object? raw) {
     final size = raw is num ? raw.toInt() : int.tryParse('$raw');
     if (size == null || size <= 0) return '';
-    if (size >= 1024 * 1024) {
-      final mb = size / (1024 * 1024);
-      return '${mb.toStringAsFixed(mb >= 10 ? 0 : 1)} МБ';
+    // Десятичные мегабайты — как в ограничении сервера (20 000 000 байт).
+    if (size >= 1000 * 1000) {
+      return '${(size / 1000000).toStringAsFixed(1)} МБ';
     }
     return '${(size / 1024).ceil()} КБ';
   }
 
-  Future<void> _pickVideo() async {
+  Future<void> _chooseVideoSource() async {
+    if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
+      return;
+    }
+    if (pendingVideo != null) {
+      snack(context, 'Видео уже прикреплено. Отправьте его или уберите.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final source = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: panel,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.videocam_outlined),
+                title: const Text('Снять видео'),
+                subtitle: const Text(
+                  'Камера · до 60 секунд',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'camera'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.video_library_outlined),
+                title: const Text('Выбрать из галереи'),
+                subtitle: const Text(
+                  'Готовый ролик до 20 МБ',
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+                onTap: () => Navigator.pop(sheetContext, 'gallery'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || source == null) return;
+    await _pickVideo(fromCamera: source == 'camera');
+  }
+
+  Future<void> _pickVideo({bool fromCamera = false}) async {
     if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
       return;
     }
     try {
-      final video = await ImagePicker().pickVideo(
-        source: ImageSource.gallery,
-      );
+      final picker = ImagePicker();
+      final video = fromCamera
+          ? await picker.pickVideo(
+              source: ImageSource.camera,
+              maxDuration: const Duration(seconds: 60),
+            )
+          : await picker.pickVideo(source: ImageSource.gallery);
       if (video == null || !mounted) return;
       final length = await video.length();
       if (length <= 0) {
@@ -426,14 +775,26 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       if (length > _maxVideoBytes) {
         if (mounted) {
-          snack(context, 'Видео слишком большое (максимум 50 МБ).');
+          snack(
+            context,
+            'Видео слишком большое (${_videoSizeLabel(length)}, максимум 20 МБ). '
+            'Запишите ролик короче или выберите видео меньшего размера.',
+          );
         }
         return;
       }
-      setState(() => uploading = true);
+      setState(() {
+        uploading = true;
+        _uploadLabel = 'Загрузка видео';
+        _uploadProgress = 0;
+      });
       final bytes = await video.readAsBytes();
       final name = video.name.trim().isEmpty ? 'video.mp4' : video.name.trim();
-      final data = await Api.uploadMessageVideo(bytes, filename: name);
+      final data = await Api.uploadMessageVideo(
+        bytes,
+        filename: name,
+        onProgress: _onUploadProgress,
+      );
       final url = text(data, ['url']);
       if (!mounted) return;
       if (url.isEmpty) {
@@ -452,7 +813,13 @@ class _ChatScreenState extends State<ChatScreen> {
         snack(context, 'Не удалось загрузить видео: ${cleanError(e)}');
       }
     } finally {
-      if (mounted) setState(() => uploading = false);
+      if (mounted) {
+        setState(() {
+          uploading = false;
+          _uploadLabel = '';
+          _uploadProgress = 0;
+        });
+      }
     }
   }
 
@@ -464,7 +831,7 @@ class _ChatScreenState extends State<ChatScreen> {
         sendingSticker != null) {
       return;
     }
-    if (pendingImage != null || pendingVideo != null) {
+    if (pendingImages.isNotEmpty || pendingVideo != null) {
       snack(context, 'Сначала отправьте вложение или уберите его.');
       return;
     }
@@ -595,7 +962,7 @@ class _ChatScreenState extends State<ChatScreen> {
       input.clear();
       setState(() {
         replyTo = null;
-        pendingImage = null;
+        pendingImages.clear();
         showStickers = false;
       });
     } catch (e) {
@@ -625,6 +992,7 @@ class _ChatScreenState extends State<ChatScreen> {
     Object replyTo = 0,
   }) async {
     final wasNew = _isZero(_circleId);
+    final oldDraftKey = _draftKey;
     final target = _circleId;
     final recipient = _recipientId;
     final result = await Api.sendMessage(
@@ -639,13 +1007,19 @@ class _ChatScreenState extends State<ChatScreen> {
       final fresh = pick(result, ['id_circle']) ??
           pick(asMap(result['data']), ['id_circle']);
       if (fresh != null && !_isZero(fresh)) {
+        final oldId = _circleId.toString();
         setState(() {
           _circleId = fresh;
           _recipientId = null;
           error = null;
         });
+        if (oldDraftKey.isNotEmpty) LocalStore.remove(oldDraftKey);
+        if (neoActiveChatId.value == oldId) {
+          neoActiveChatId.value = fresh.toString();
+        }
       }
     }
+    _bindRealtime();
     if (!_isZero(_circleId)) {
       await _refresh(silent: true);
       if (items.isEmpty) await _loadFirst();
@@ -670,8 +1044,9 @@ class _ChatScreenState extends State<ChatScreen> {
         body = typed.isEmpty ? link : '$typed\n$link';
       }
     }
-    final attachments = <Map<String, Object?>>[];
-    if (pendingImage != null) attachments.add(Map<String, Object?>.from(pendingImage!));
+    final attachments = pendingImages
+        .map((img) => Map<String, Object?>.from(img))
+        .toList();
     if (body.isEmpty && attachments.isEmpty) return;
     final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
     setState(() => sending = true);
@@ -681,13 +1056,44 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) {
         setState(() {
           replyTo = null;
-          pendingImage = null;
+          pendingImages.clear();
           pendingVideo = null;
           showStickers = false;
         });
       }
     } catch (e) {
-      if (mounted) snack(context, cleanError(e));
+      if (mounted && isNetworkError(e)) {
+        // Сети нет — сохраняем сообщение в очередь отправки.
+        final target = _circleId;
+        final recipient = _recipientId;
+        try {
+          await Outbox.enqueue(
+            circleId: _isZero(target) ? 0 : target,
+            recipientId: recipient,
+            body: body,
+            replyTo: replyTarget,
+            attachments: attachments,
+          );
+          input.clear();
+          if (mounted) {
+            setState(() {
+              replyTo = null;
+              pendingImages.clear();
+              pendingVideo = null;
+              showStickers = false;
+            });
+            snack(
+              context,
+              'Нет сети. Сообщение сохранено в очередь — отправим, '
+              'когда связь появится.',
+            );
+          }
+        } catch (_) {
+          if (mounted) snack(context, cleanError(e));
+        }
+      } else if (mounted) {
+        snack(context, cleanError(e));
+      }
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -750,7 +1156,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _sendVkSticker(int id, {bool withCaption = true}) async {
     if (sendingSticker != null || sending || uploading) return;
-    if (pendingImage != null || pendingVideo != null) {
+    if (pendingImages.isNotEmpty || pendingVideo != null) {
       snack(context, 'Сначала отправьте вложение или уберите его.');
       return;
     }
@@ -1338,6 +1744,14 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Перестраиваем переписку при изменении размера шрифта в настройках.
+    return ValueListenableBuilder<double>(
+      valueListenable: AppSettings.chatFontSize,
+      builder: (_, __, ___) => _buildScaffold(context),
+    );
+  }
+
+  Widget _buildScaffold(BuildContext context) {
     Widget body;
     if (loading && items.isEmpty) {
       body = const AppSpinner();
@@ -1372,13 +1786,17 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     } else {
+      final dividerPos = _newDividerId == null
+          ? -1
+          : items.indexWhere((m) => _idOf(m) == _newDividerId);
+      final extra = dividerPos >= 0 ? 1 : 0;
       body = RefreshIndicator(
         onRefresh: () => _refresh(),
         child: ListView.builder(
           controller: scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
-          itemCount: items.length + 1,
+          itemCount: items.length + 1 + extra,
           itemBuilder: (_, index) {
             if (index == 0) {
               if (!hasMore) return const SizedBox(height: 4);
@@ -1391,11 +1809,15 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               );
             }
-            final m = items[index - 1];
+            var pos = index - 1;
+            if (dividerPos >= 0) {
+              if (pos == dividerPos) return _newMessagesDivider();
+              if (pos > dividerPos) pos -= 1;
+            }
+            final m = items[pos];
             final t = parseTime(m['created_at']);
-            final prev = index > 1
-                ? parseTime(items[index - 2]['created_at'])
-                : null;
+            final prev =
+                pos > 0 ? parseTime(items[pos - 1]['created_at']) : null;
             final mid = _idOf(m);
             return KeyedSubtree(
               key: mid.isEmpty ? null : _messageKey(mid),
@@ -1410,31 +1832,297 @@ class _ChatScreenState extends State<ChatScreen> {
           },
         ),
       );
+      body = Stack(
+        children: [
+          Positioned.fill(child: body),
+          if (_showDown && items.isNotEmpty)
+            Positioned(right: 10, bottom: 8, child: _scrollDownButton()),
+        ],
+      );
     }
 
     return Scaffold(
       appBar: AppBar(
-        title: _appBarTitle(),
-        actions: [
-          if (widget.onOpenCircle != null)
-            IconButton(
-              onPressed: widget.onOpenCircle,
-              icon: const Icon(Icons.info_outline_rounded),
-              tooltip: 'О беседе',
-            ),
-          IconButton(
-            onPressed: () => _refresh(),
-            icon: const Icon(Icons.refresh_rounded),
-          ),
-        ],
+        titleSpacing: _searchMode ? 0 : null,
+        title: _searchMode ? _searchField() : _appBarTitle(),
+        actions: _searchMode
+            ? _searchActions()
+            : [
+                if (widget.onOpenCircle != null)
+                  IconButton(
+                    onPressed: widget.onOpenCircle,
+                    icon: const Icon(Icons.info_outline_rounded),
+                    tooltip: 'О беседе',
+                  ),
+                IconButton(
+                  tooltip: 'Поиск по чату',
+                  onPressed: items.isEmpty ? null : _toggleSearch,
+                  icon: const Icon(Icons.search_rounded),
+                ),
+                IconButton(
+                  tooltip: 'Обновить',
+                  onPressed: () => _refresh(),
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
+              ],
       ),
       body: Column(
         children: [
+          if (_offline) _offlineBanner(),
           Expanded(child: body),
+          _outboxBanner(),
           _composer(),
         ],
       ),
     );
+  }
+
+  Widget _newMessagesDivider() => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            const Expanded(
+              child: Divider(color: Color(0xFF4C8DFF), thickness: 1, height: 1),
+            ),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1D3A6E),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Text(
+                'Новые сообщения',
+                style: TextStyle(
+                  color: Color(0xFFBBD4FF),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.3,
+                ),
+              ),
+            ),
+            const Expanded(
+              child: Divider(color: Color(0xFF4C8DFF), thickness: 1, height: 1),
+            ),
+          ],
+        ),
+      );
+
+  Widget _scrollDownButton() => Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(22),
+          onTap: () => _toBottom(animated: true),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xF01B1B1B),
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: Colors.white12),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black54,
+                  blurRadius: 10,
+                  offset: Offset(0, 3),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_unseen > 0) ...[
+                  Container(
+                    constraints: const BoxConstraints(minWidth: 20),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF4C8DFF),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      _unseen > 99 ? '99+' : '$_unseen',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                const Icon(Icons.keyboard_arrow_down_rounded,
+                    color: Colors.white, size: 22),
+              ],
+            ),
+          ),
+        ),
+      );
+
+  Widget _offlineBanner() => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+        color: const Color(0xFF2A2110),
+        child: const Row(
+          children: [
+            Icon(Icons.cloud_off_rounded, size: 14, color: Color(0xFFFFC266)),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Нет сети — показана сохранённая переписка. Новые сообщения можно отправить, они уйдут автоматически.',
+                style: TextStyle(color: Color(0xFFFFD79A), fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Widget _outboxBanner() {
+    final count = neoOutboxCount.value;
+    if (count <= 0) return const SizedBox.shrink();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1B2233),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 12,
+            height: 12,
+            child: CircularProgressIndicator(strokeWidth: 1.6),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'В очереди отправки: $count. Отправим при появлении сети.',
+              style: const TextStyle(fontSize: 11, color: Color(0xFFBFD3FF)),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Outbox.flush(),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text('Отправить', style: TextStyle(fontSize: 11)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------- поиск по чату ----------
+
+  void _toggleSearch() {
+    setState(() {
+      _searchMode = !_searchMode;
+      if (!_searchMode) {
+        _searchInput.clear();
+        _searchHits = [];
+        _searchIndex = -1;
+        _searchHitId = null;
+      }
+    });
+  }
+
+  void _runSearch(String raw) {
+    final query = raw.trim().toLowerCase();
+    if (query.isEmpty) {
+      setState(() {
+        _searchHits = [];
+        _searchIndex = -1;
+        _searchHitId = null;
+      });
+      return;
+    }
+    final hits = <String>[];
+    for (final m in items) {
+      if (truthy(m['system'])) continue;
+      final id = _idOf(m);
+      if (id.isEmpty) continue;
+      final body = text(m, ['message', 'text']).toLowerCase();
+      final preview = _messagePreview(m).toLowerCase();
+      if (body.contains(query) || preview.contains(query)) hits.add(id);
+    }
+    setState(() {
+      _searchHits = hits;
+      _searchIndex = hits.isEmpty ? -1 : hits.length - 1;
+      _searchHitId = hits.isEmpty ? null : hits.last;
+    });
+    if (hits.isNotEmpty) _jumpToHit();
+  }
+
+  Future<void> _jumpToHit() async {
+    final index = _searchIndex;
+    if (index < 0 || index >= _searchHits.length) return;
+    await _jumpToMessage(_searchHits[index]);
+  }
+
+  Future<void> _stepSearch(int delta) async {
+    final hits = _searchHits;
+    if (hits.isEmpty) return;
+    final next = (_searchIndex + delta) % hits.length;
+    final wrapped = next < 0 ? next + hits.length : next;
+    setState(() {
+      _searchIndex = wrapped;
+      _searchHitId = hits[wrapped];
+    });
+    await _jumpToHit();
+  }
+
+  Widget _searchField() => TextField(
+        controller: _searchInput,
+        autofocus: true,
+        style: const TextStyle(fontSize: 16),
+        textInputAction: TextInputAction.search,
+        decoration: const InputDecoration(
+          hintText: 'Поиск по сообщениям…',
+          border: InputBorder.none,
+          isDense: true,
+          prefixIcon: Icon(Icons.search_rounded, size: 20, color: muted),
+          prefixIconConstraints: BoxConstraints(minWidth: 34, minHeight: 34),
+        ),
+        onChanged: _runSearch,
+        onSubmitted: (_) => _stepSearch(-1),
+      );
+
+  List<Widget> _searchActions() {
+    final total = _searchHits.length;
+    final label = total == 0 ? '0' : '${_searchIndex + 1}/$total';
+    return [
+      Center(
+        child: Text(
+          label,
+          style: const TextStyle(
+            color: muted,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      IconButton(
+        tooltip: 'Раньше',
+        visualDensity: VisualDensity.compact,
+        onPressed: total == 0 ? null : () => _stepSearch(-1),
+        icon: const Icon(Icons.keyboard_arrow_up_rounded),
+      ),
+      IconButton(
+        tooltip: 'Позже',
+        visualDensity: VisualDensity.compact,
+        onPressed: total == 0 ? null : () => _stepSearch(1),
+        icon: const Icon(Icons.keyboard_arrow_down_rounded),
+      ),
+      IconButton(
+        tooltip: 'Закрыть поиск',
+        visualDensity: VisualDensity.compact,
+        onPressed: _toggleSearch,
+        icon: const Icon(Icons.close_rounded),
+      ),
+    ];
   }
 
   Widget _dayChip(DateTime d) => Padding(
@@ -1616,6 +2304,9 @@ class _ChatScreenState extends State<ChatScreen> {
         decoration: BoxDecoration(
           color: mine ? Colors.white : panel,
           borderRadius: BorderRadius.circular(16),
+          border: _searchMode && _searchHitId == _idOf(m)
+              ? Border.all(color: const Color(0xFF7FB2FF), width: 1.6)
+              : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1648,13 +2339,17 @@ class _ChatScreenState extends State<ChatScreen> {
                       rid.isNotEmpty && rid != '0' ? rid : text(reply, ['id']));
                 },
               ),
-            ...attachments.map((a) => _attachment(a, mine)),
+            _attachmentsBlock(attachments, mine),
             if (shownMessage.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),
                 child: Text(
                   shownMessage,
-                  style: TextStyle(color: fg, height: 1.35),
+                  style: TextStyle(
+                    color: fg,
+                    height: 1.35,
+                    fontSize: AppSettings.chatFontSize.value,
+                  ),
                 ),
               ),
             ...videoLinks.map(
@@ -1848,6 +2543,76 @@ class _ChatScreenState extends State<ChatScreen> {
     final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']);
     if (url == null) return false;
     return vkStickerIdFromAttachment(a, url, urlMap: _vkStickerUrls) != null;
+  }
+
+  bool _isPlainImageAttachment(Map<String, dynamic> a) {
+    final type = text(a, ['type']).toLowerCase();
+    if (type == 'reaction' || type == 'post' || type == 'secret') return false;
+    final url = mediaUrlOf(a) ?? mediaUrlOf(a['data']);
+    if (url == null || url.isEmpty) return false;
+    if (vkStickerIdFromAttachment(a, url, urlMap: _vkStickerUrls) != null) {
+      return false;
+    }
+    if (isVideoUrl(url) || isVkVideoLink(url) || isAudioLink(url)) return false;
+    return type == 'img' || type.isEmpty || looksLikeImage(url);
+  }
+
+  /// Несколько фото в одном сообщении показываем сеткой 2–3 колонки,
+  /// одиночные — как раньше крупной картинкой.
+  Widget _attachmentsBlock(
+    List<Map<String, dynamic>> attachments,
+    bool mine,
+  ) {
+    if (attachments.isEmpty) return const SizedBox.shrink();
+    final plainImages = attachments.where(_isPlainImageAttachment).toList();
+    final useGrid = plainImages.length > 1;
+    final children = <Widget>[];
+    if (useGrid) {
+      children.add(Padding(
+        padding: const EdgeInsets.only(top: 6, bottom: 2),
+        child: _imageGrid(plainImages),
+      ));
+    }
+    for (final a in attachments) {
+      if (useGrid && _isPlainImageAttachment(a)) continue;
+      children.add(_attachment(a, mine));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+  }
+
+  Widget _imageGrid(List<Map<String, dynamic>> images) {
+    return Wrap(
+      spacing: 4,
+      runSpacing: 4,
+      children: images.map((img) {
+        final url = mediaUrlOf(img) ?? mediaUrlOf(img['data']) ?? '';
+        return GestureDetector(
+          onTap: url.isEmpty ? null : () => ImageViewer.open(context, url),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.network(
+              url,
+              width: 116,
+              height: 116,
+              fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium,
+              errorBuilder: (_, __, ___) => Container(
+                width: 116,
+                height: 116,
+                color: const Color(0xFF202020),
+                child: const Center(
+                  child: Icon(Icons.broken_image_outlined, color: muted),
+                ),
+              ),
+            ),
+          ),
+        );
+      }).toList(),
+    );
   }
 
   Widget _attachment(Map<String, dynamic> a, bool mine) {
@@ -2216,7 +2981,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (action == 'photo') {
       await _pickImage();
     } else if (action == 'video') {
-      await _pickVideo();
+      await _chooseVideoSource();
     } else if (action == 'vk') {
       await _openVkStickers();
     }
@@ -2298,8 +3063,9 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (uploading) _uploadBanner(),
             if (reply != null) _replyBanner(reply),
-            if (pendingImage != null) _pendingImageBanner(),
+            if (pendingImages.isNotEmpty) _pendingImagesBanner(),
             if (pendingVideo != null) _pendingVideoBanner(),
             if (!showStickers && !recording && _suggestions.isNotEmpty)
               _suggestionsBar(),
@@ -2358,7 +3124,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         );
                       }
                       if (value.text.trim().isEmpty &&
-                          pendingImage == null &&
+                          pendingImages.isEmpty &&
                           pendingVideo == null) {
                         return IconButton(
                           tooltip: 'Голосовое сообщение',
@@ -2470,39 +3236,133 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _pendingImageBanner() {
-    final url = text(pendingImage ?? <String, dynamic>{}, ['url']);
+  Widget _uploadBanner() {
+    final percent = (_uploadProgress * 100).round().clamp(0, 100);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6, left: 8),
-      child: Row(
+      padding: const EdgeInsets.only(bottom: 6, left: 10, right: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            children: [
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.8),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _uploadLabel.isEmpty ? 'Загрузка…' : _uploadLabel,
+                  style: const TextStyle(color: muted, fontSize: 12),
+                ),
+              ),
+              Text(
+                '$percent%',
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
           ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: url.isEmpty
-                ? const SizedBox(width: 52, height: 52)
-                : Image.network(
-                    url,
-                    width: 52,
-                    height: 52,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => const SizedBox(
-                      width: 52,
-                      height: 52,
-                      child: Icon(Icons.broken_image_outlined, color: muted),
-                    ),
-                  ),
-          ),
-          const SizedBox(width: 8),
-          const Expanded(
-            child: Text('Фото прикреплено',
-                style: TextStyle(color: muted, fontSize: 12)),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            onPressed: () => setState(() => pendingImage = null),
-            icon: const Icon(Icons.close, size: 18, color: muted),
+            borderRadius: BorderRadius.circular(3),
+            child: LinearProgressIndicator(
+              value: _uploadProgress > 0 ? _uploadProgress : null,
+              minHeight: 4,
+              backgroundColor: soft,
+            ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _pendingImagesBanner() {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 8),
+      child: SizedBox(
+        height: 56,
+        child: Row(
+          children: [
+            const Icon(Icons.photo_library_outlined, size: 17, color: muted),
+            const SizedBox(width: 6),
+            Text(
+              'Фото: ${pendingImages.length}',
+              style: const TextStyle(
+                color: muted,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: pendingImages.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 6),
+                itemBuilder: (_, i) {
+                  final img = pendingImages[i];
+                  final url = text(img, ['url']);
+                  return Stack(
+                    children: [
+                      GestureDetector(
+                        onTap: url.isEmpty
+                            ? null
+                            : () => ImageViewer.open(context, url),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.network(
+                            url,
+                            width: 56,
+                            height: 56,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => const SizedBox(
+                              width: 56,
+                              height: 56,
+                              child: ColoredBox(
+                                color: Color(0xFF202020),
+                                child: Icon(
+                                  Icons.broken_image_outlined,
+                                  color: muted,
+                                  size: 20,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        right: 2,
+                        top: 2,
+                        child: GestureDetector(
+                          onTap: () =>
+                              setState(() => pendingImages.removeAt(i)),
+                          child: Container(
+                            width: 18,
+                            height: 18,
+                            decoration: const BoxDecoration(
+                              color: Color(0xCC000000),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.close,
+                              size: 12,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

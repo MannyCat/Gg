@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
+import '../media_saver.dart';
 import '../util.dart';
 import '../vk_video.dart';
 
@@ -546,6 +547,17 @@ class _FullscreenVideoPage extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Сохранить в галерею',
+            onPressed: () => MediaSaver.saveUrl(
+              context,
+              source.directUrl,
+              video: true,
+            ),
+            icon: const Icon(Icons.download_rounded),
+          ),
+        ],
       ),
       body: SafeArea(
         child: Center(

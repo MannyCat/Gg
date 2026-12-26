@@ -42,6 +42,28 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  Future<void> _openActivation() async {
+    final activated = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _ActivationDialog(),
+    );
+    if (!mounted || activated == null) return;
+    if (activated) {
+      try {
+        await Api.me();
+      } catch (_) {
+        // Токен уже сохранён; профиль догрузится на главном экране.
+      }
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const HomeScreen()),
+      );
+    } else {
+      snack(context, 'Почта активирована. Теперь войдите в аккаунт.');
+    }
+  }
+
   @override
   void dispose() {
     email.dispose();
@@ -181,7 +203,16 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
+                  Center(
+                    child: TextButton(
+                      onPressed: busy ? null : _openActivation,
+                      child: const Text(
+                        'Есть код активации? Подтвердить почту',
+                        style: TextStyle(fontSize: 11, color: muted),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   const Center(
                     child: Text(
                       'НЕОФИЦИАЛЬНЫЙ КЛИЕНТ',
@@ -198,4 +229,99 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         ),
       );
+}
+
+/// Диалог активации почты по коду из письма (или по ссылке из него).
+class _ActivationDialog extends StatefulWidget {
+  const _ActivationDialog();
+
+  @override
+  State<_ActivationDialog> createState() => _ActivationDialogState();
+}
+
+class _ActivationDialogState extends State<_ActivationDialog> {
+  final code = TextEditingController();
+  bool busy = false;
+  String? error;
+
+  Future<void> _submit() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final gotToken = await Api.activate(code.text);
+      if (!mounted) return;
+      Navigator.pop(context, gotToken);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = cleanError(e);
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: panel,
+      title: const Text(
+        'Активация почты',
+        style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Вставьте код из письма или ссылку целиком — мы сами достанем код.',
+            style: TextStyle(color: muted, fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: code,
+            autofocus: true,
+            autocorrect: false,
+            minLines: 1,
+            maxLines: 3,
+            onSubmitted: (_) => _submit(),
+            decoration: dec('Код или ссылка из письма'),
+          ),
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(
+                error!,
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+              ),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: busy ? null : _submit,
+          child: busy
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Активировать'),
+        ),
+      ],
+    );
+  }
 }

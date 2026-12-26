@@ -1,9 +1,13 @@
 package ru.grustnogramneo.grustnogram_neo
 
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -15,6 +19,7 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "neo/updates"
+        private const val SAVE_CHANNEL = "neo/save"
         private const val AUTHORITY_SUFFIX = ".neo.updates"
     }
 
@@ -28,6 +33,82 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SAVE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "saveMedia" -> saveMedia(call, result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /// Сохраняет локальный файл в галерею (MediaStore на Android 10+).
+    private fun saveMedia(call: MethodCall, result: MethodChannel.Result) {
+        val rawPath = call.argument<String>("path")
+        val name = call.argument<String>("name") ?: "neo_media"
+        val mime = call.argument<String>("mime") ?: "application/octet-stream"
+        val kind = call.argument<String>("kind") ?: "image"
+        if (rawPath.isNullOrBlank()) {
+            result.error("BAD_PATH", "Не указан файл для сохранения.", null)
+            return
+        }
+        val src = File(rawPath)
+        if (!src.isFile) {
+            result.error("BAD_PATH", "Файл для сохранения не найден.", null)
+            return
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val collection = if (kind == "video") {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                val relative = if (kind == "video") {
+                    Environment.DIRECTORY_MOVIES + "/Grustnogram Neo"
+                } else {
+                    Environment.DIRECTORY_PICTURES + "/Grustnogram Neo"
+                }
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val resolver = contentResolver
+                val uri = resolver.insert(collection, values)
+                if (uri == null) {
+                    result.error("SAVE_FAILED", "Не удалось сохранить файл в галерею.", null)
+                    return
+                }
+                try {
+                    val out = resolver.openOutputStream(uri)
+                    if (out == null) throw Exception("нет доступа к файлу")
+                    out.use { stream -> src.inputStream().use { it.copyTo(stream) } }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (e: Exception) {
+                    try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+                    throw e
+                }
+                result.success("ok")
+            } else {
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(
+                        if (kind == "video") Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
+                    ),
+                    "Grustnogram Neo"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val dest = File(dir, name)
+                src.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+                MediaScannerConnection.scanFile(this, arrayOf(dest.absolutePath), arrayOf(mime), null)
+                result.success("ok")
+            }
+        } catch (e: Exception) {
+            result.error("SAVE_FAILED", "Не удалось сохранить файл: ${e.message}", null)
+        }
     }
 
     /// Папка в кэше приложения, которую FileProvider отдаёт установщику.

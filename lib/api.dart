@@ -1,9 +1,12 @@
-﻿import 'dart:convert';
+﻿import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
+
+import 'util.dart';
 
 /// Ошибка, которую вернул сервер или которая возникла при разборе ответа.
 class ApiException implements Exception {
@@ -338,25 +341,29 @@ class Api {
   /// Загрузка файла на media.grustnogram.ru.
   static Future<Map<String, dynamic>> _upload(
     String url,
-    XFile file,
-  ) async {
+    XFile file, {
+    void Function(int sent, int total)? onProgress,
+  }) async {
     final bytes = await file.readAsBytes();
     return _uploadBytes(
       url,
       bytes,
       file.name.isEmpty ? 'photo.jpg' : file.name,
+      onProgress: onProgress,
     );
   }
 
   /// Загрузка готовых байтов на media.grustnogram.ru.
   ///
-  /// [video] включает определение видеотипов (`video/mp4` и т. п.).
+  /// [video] включает определение видеотипов (`video/mp4` и т. п.),
+  /// [onProgress] вызывается по мере отправки байтов (для процентов загрузки).
   static Future<Map<String, dynamic>> _uploadBytes(
     String url,
     List<int> bytes,
     String filename, {
     bool video = false,
     Duration? timeout,
+    void Function(int sent, int total)? onProgress,
   }) async {
     final token = await storage.read(key: 'access_token');
     if (token == null || token.isEmpty) {
@@ -364,7 +371,8 @@ class Api {
           status: 401, unauthorized: true);
     }
     final file = imageUploadInfo(bytes, filename, video: video);
-    final req = http.MultipartRequest('POST', Uri.parse(url));
+    final req =
+        _ProgressMultipartRequest('POST', Uri.parse(url), onProgress: onProgress);
     req.headers.addAll({
       'accept': 'application/json, text/plain, */*',
       'user-agent': _agent,
@@ -588,17 +596,26 @@ class Api {
     await storage.write(key: 'access_token', value: token.trim());
   }
 
-  /// Регистрация нового аккаунта.
+  /// Регистрация нового аккаунта: POST /users.
+  ///
+  /// Сайт отправляет `nickname`, `email`, `password`, `password_confirm`.
+  /// Если сервер сразу вернул `access_token`, сохраняем его; иначе аккаунт
+  /// нужно активировать кодом из письма ([activate]).
   static Future<dynamic> register(
     String email,
     String password,
-    String name,
+    String nickname,
   ) async {
     final response = await _call(
       base,
-      '/auth/register',
+      '/users',
       method: 'POST',
-      form: {'email': email, 'password': password, 'name': name},
+      form: {
+        'nickname': nickname,
+        'email': email,
+        'password': password,
+        'password_confirm': password,
+      },
       auth: false,
     );
     final data = payload(response);
@@ -637,6 +654,106 @@ class Api {
   }
 
   static Future<void> clearToken() => storage.delete(key: 'access_token');
+
+  /// Текущий access-токен (для realtime-авторизации Pusher).
+  static Future<String?> token() => storage.read(key: 'access_token');
+
+  /// Достаёт код активации из строки: поддерживает и просто код,
+  /// и полную ссылку из письма вида `https://grustnogram.ru/access/email/<код>`.
+  static String activationCode(String raw) {
+    final value = raw.trim();
+    if (value.isEmpty) return '';
+    final byLink = RegExp(r'/access/email/([A-Za-z0-9_-]+)').firstMatch(value);
+    if (byLink != null) return byLink.group(1)!;
+    final byQuery = RegExp(r'[?&]code=([A-Za-z0-9_-]+)').firstMatch(value);
+    if (byQuery != null) return byQuery.group(1)!;
+    return value;
+  }
+
+  /// Активация аккаунта по коду из письма: POST /activate (без токена).
+  ///
+  /// В ответе сервер присылает `access_token`; если его нет, бросаем ошибку,
+  /// чтобы экран мог предложить войти вручную.
+  static Future<bool> activate(String code) async {
+    final clean = activationCode(code);
+    if (clean.isEmpty) {
+      throw ApiException('Введите код активации из письма.');
+    }
+    final response = await _call(
+      base,
+      '/activate',
+      method: 'POST',
+      form: {'code': clean},
+      auth: false,
+    );
+    final data = payload(response);
+    final token = data is Map ? data['access_token'] : null;
+    if (token is String &&
+        token.trim().isNotEmpty &&
+        token.trim().toLowerCase() != 'null') {
+      await storage.write(key: 'access_token', value: token.trim());
+      return true;
+    }
+    return false;
+  }
+
+  /// Авторизация приватного канала Pusher через msg.grustnogram.ru.
+  ///
+  /// Повторяет запрос сайта: `POST /circles/access?token=...&socket_id=...
+  /// &channel_name=private-<id>` с формой `socket_id` и `channel_name`.
+  static Future<({String auth, String? channelData})> pusherAuth({
+    required String token,
+    required String socketId,
+    required String channel,
+  }) async {
+    final id = channel.startsWith('private-')
+        ? channel.substring('private-'.length)
+        : channel;
+    final uri = Uri.parse('$msgBase/circles/access').replace(
+      queryParameters: {
+        'token': token,
+        'socket_id': socketId,
+        'channel_name': channel,
+      },
+    );
+    final req = http.Request('POST', uri);
+    req.headers['accept'] = 'application/json';
+    req.headers['user-agent'] = _agent;
+    req.headers['content-type'] =
+        'application/x-www-form-urlencoded; charset=utf-8';
+    req.body = 'socket_id=${Uri.encodeQueryComponent(socketId)}'
+        '&channel_name=${Uri.encodeQueryComponent(channel)}';
+    final streamed = await req.send().timeout(_timeout);
+    final response = await http.Response.fromStream(streamed);
+    debugPrint('[pusher] auth $id -> ${response.statusCode}');
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    } catch (_) {
+      throw ApiException('Не удалось авторизовать канал чата.');
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException('Не удалось авторизовать канал чата.',
+          status: response.statusCode);
+    }
+    final map = decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    if (map == null) {
+      throw ApiException('Не удалось авторизовать канал чата.');
+    }
+    final directAuth = map['auth'];
+    final dataMap = map['data'] is Map ? asMap(map['data']) : <String, dynamic>{};
+    final auth = directAuth is String && directAuth.isNotEmpty
+        ? directAuth
+        : text(dataMap, ['auth']);
+    if (auth.isEmpty) {
+      throw ApiException('Сервер не выдал подпись канала.');
+    }
+    final channelData = map['channel_data'] ?? dataMap['channel_data'];
+    return (
+      auth: auth,
+      channelData: channelData == null ? null : '$channelData',
+    );
+  }
 
   static Future<bool> ping() async {
     try {
@@ -1196,8 +1313,11 @@ class Api {
   }
 
   /// POST media/cors_msg.php — возвращает `{url, h, w}` для вложения чата.
-  static Future<Map<String, dynamic>> uploadMessagePhoto(XFile photo) async {
-    final response = await _upload(mediaMsg, photo);
+  static Future<Map<String, dynamic>> uploadMessagePhoto(
+    XFile photo, {
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final response = await _upload(mediaMsg, photo, onProgress: onProgress);
     final data = payload(response);
     final url = _mediaUrl(data);
     if (url.isEmpty) {
@@ -1214,8 +1334,10 @@ class Api {
   static Future<Map<String, dynamic>> uploadMessagePhotoBytes(
     List<int> bytes, {
     String filename = 'image.png',
+    void Function(int sent, int total)? onProgress,
   }) async {
-    final response = await _uploadBytes(mediaMsg, bytes, filename);
+    final response =
+        await _uploadBytes(mediaMsg, bytes, filename, onProgress: onProgress);
     final data = payload(response);
     final url = _mediaUrl(data);
     if (url.isEmpty) {
@@ -1237,6 +1359,11 @@ class Api {
         value.contains('тип файла') ||
         value.contains('extension') ||
         value.contains('расширен');
+  }
+
+  static bool _isTooBigError(Object error) {
+    final value = error.toString().toLowerCase();
+    return value.contains('too big') || value.contains('слишком больш');
   }
 
   static String _audioUploadUrl(dynamic data) {
@@ -1288,45 +1415,84 @@ class Api {
 
   /// Загрузка видео из галереи для отправки в чат.
   ///
-  /// У сервера нет отдельного видеозагрузчика: пробуем общий `cors.php`
-  /// и звуковой `cors_sound.php`. Если сервер принимает файл, возвращается
-  /// ссылка, которую чат отправляет текстом с пометкой `#video` — так же,
-  /// как голосовые (`#voice`). `cors_msg.php` не пробуем: он принимает
-  /// только изображения. При ошибке формата пробуем имя `video.mp4`.
+  /// Отдельного видеозагрузчика у сервера нет: `cors.php` и `cors_msg.php`
+  /// принимают только изображения и отвечают `Wrong format.` на mp4.
+  /// Проверено на живом сервере: `cors_sound.php` принимает mp4-файл,
+  /// если он назван `video.m4a` с типом `audio/mp4`, и сохраняет его байты
+  /// без изменений. Поэтому сначала пробуем этот вариант (клиент всё равно
+  /// отправляет ссылку с пометкой `#video`, а плеер определяет формат по
+  /// содержимому). Если сервер изменит правила, пробуем обычное имя
+  /// `video.mp4` на `cors_sound.php` и `cors.php`.
   static Future<Map<String, dynamic>> uploadMessageVideo(
     List<int> bytes, {
     String filename = 'video.mp4',
+    void Function(int sent, int total)? onProgress,
   }) async {
-    final cleanName = filename.trim();
-    final ext = _extOf(cleanName);
-    final names = <String>[
-      cleanName.isEmpty ? 'video.mp4' : cleanName,
-      if (ext != 'mp4') 'video.mp4',
+    final attempts = <({String endpoint, String name, bool asVideo})>[
+      // Рабочий способ: mp4 под аудио-именем на звуковом загрузчике.
+      (endpoint: mediaSound, name: 'video.m4a', asVideo: false),
+      // Запасные варианты, если сервер начнёт принимать видео напрямую.
+      (endpoint: mediaSound, name: 'video.mp4', asVideo: true),
+      (endpoint: media, name: 'video.mp4', asVideo: true),
     ];
     Object? lastError;
-    for (final endpoint in const [media, mediaSound]) {
-      for (final name in names) {
-        try {
-          final response = await _uploadBytes(
-            endpoint,
-            bytes,
-            name,
-            video: true,
-            timeout: const Duration(seconds: 240),
-          );
-          final url = _audioUploadUrl(payload(response));
-          if (url.isEmpty) {
-            throw ApiException('Сервис загрузки не вернул ссылку на видео.');
-          }
-          return {'url': url};
-        } catch (e) {
-          lastError = e;
-          if (e is ApiException && e.unauthorized) rethrow;
-          if (!_isFormatError(e) && e is! ApiException) continue;
+    for (final attempt in attempts) {
+      try {
+        final response = await _uploadBytes(
+          attempt.endpoint,
+          bytes,
+          attempt.name,
+          video: attempt.asVideo,
+          timeout: const Duration(seconds: 300),
+          onProgress: onProgress,
+        );
+        final url = _audioUploadUrl(payload(response));
+        if (url.isEmpty) {
+          throw ApiException('Сервис загрузки не вернул ссылку на видео.');
         }
+        return {'url': url};
+      } catch (e) {
+        lastError = e;
+        if (e is ApiException && e.unauthorized) rethrow;
+        if (e is ApiException && _isTooBigError(e)) {
+          throw ApiException(
+            'Видео слишком большое: сервер принимает файлы до 20 МБ.',
+          );
+        }
+        // Сетевые ошибки не лечатся сменой адреса или имени файла.
+        if (e is! ApiException) rethrow;
       }
     }
     throw lastError ?? ApiException('Не удалось загрузить видео.');
+  }
+}
+
+/// Multipart-запрос с уведомлением о прогрессе отправки байтов.
+class _ProgressMultipartRequest extends http.MultipartRequest {
+  _ProgressMultipartRequest(super.method, super.url, {this.onProgress});
+
+  final void Function(int sent, int total)? onProgress;
+
+  @override
+  http.ByteStream finalize() {
+    final stream = super.finalize();
+    final callback = onProgress;
+    if (callback == null) return stream;
+    final total = contentLength;
+    var sent = 0;
+    return http.ByteStream(
+      stream.transform(
+        StreamTransformer<List<int>, List<int>>.fromHandlers(
+          handleData: (data, sink) {
+            sent += data.length;
+            try {
+              callback(sent, total);
+            } catch (_) {}
+            sink.add(data);
+          },
+        ),
+      ),
+    );
   }
 }
 

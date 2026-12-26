@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
+import '../realtime.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import 'chat_screen.dart';
@@ -30,22 +32,35 @@ class _CirclesTabState extends State<CirclesTab> {
   String? error;
 
   int get _pageSize => mode == 0 ? 20 : 10;
+  Timer? _tickTimer;
 
   @override
   void initState() {
     super.initState();
     _load(reset: true);
+    neoInboxTick.addListener(_onInboxTick);
   }
 
   @override
   void dispose() {
+    neoInboxTick.removeListener(_onInboxTick);
+    _tickTimer?.cancel();
     searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _load({bool reset = false}) async {
+  /// Новое сообщение из realtime — тихо обновляем список бесед.
+  void _onInboxTick() {
+    if (!mounted || mode != 0) return;
+    _tickTimer?.cancel();
+    _tickTimer = Timer(const Duration(milliseconds: 350), () {
+      if (mounted && mode == 0) _load(reset: true, silent: true);
+    });
+  }
+
+  Future<void> _load({bool reset = false, bool silent = false}) async {
     if (reset) {
-      if (mounted) {
+      if (mounted && !silent) {
         setState(() {
           loading = true;
           error = null;

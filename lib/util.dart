@@ -1,9 +1,34 @@
 import 'package:flutter/material.dart';
 
-const ink = Color(0xFF090909);
-const panel = Color(0xFF151515);
-const soft = Color(0xFF1E1E1E);
+/// Цвета темы. Меняются в рантайме при включении AMOLED-темы
+/// (см. [applyNeoTheme]), поэтому это обычные переменные, а не `const`.
+Color ink = const Color(0xFF090909);
+Color panel = const Color(0xFF151515);
+Color soft = const Color(0xFF1E1E1E);
 const muted = Color(0xFF929292);
+
+/// Применяет палитру: обычную тёмную или AMOLED (чистый чёрный фон).
+void applyNeoTheme({required bool amoled}) {
+  ink = amoled ? const Color(0xFF000000) : const Color(0xFF090909);
+  panel = amoled ? const Color(0xFF0B0B0B) : const Color(0xFF151515);
+  soft = amoled ? const Color(0xFF161616) : const Color(0xFF1E1E1E);
+}
+
+/// Похоже ли исключение на отсутствие сети/таймаут (а не на отказ сервера).
+bool isNetworkError(Object e) {
+  final value = e.toString();
+  return value.contains('SocketException') ||
+      value.contains('ClientException') ||
+      value.contains('TimeoutException') ||
+      value.contains('Failed host lookup') ||
+      value.contains('Connection') ||
+      value.contains('HandshakeException');
+}
+
+/// Глобальный ключ для снекбаров из любого места приложения
+/// (например, уведомление о новом сообщении из Pusher).
+final GlobalKey<ScaffoldMessengerState> neoMessengerKey =
+    GlobalKey<ScaffoldMessengerState>();
 
 InputDecoration dec(String hint) => InputDecoration(
       hintText: hint,

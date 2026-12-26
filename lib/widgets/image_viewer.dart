@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../media_saver.dart';
 import '../util.dart';
 
 /// Просмотр фото на весь экран с масштабированием.
@@ -21,6 +22,13 @@ class ImageViewer extends StatelessWidget {
         appBar: AppBar(
           backgroundColor: Colors.black,
           iconTheme: const IconThemeData(color: Colors.white),
+          actions: [
+            IconButton(
+              tooltip: 'Сохранить в галерею',
+              onPressed: () => MediaSaver.saveUrl(context, url),
+              icon: const Icon(Icons.download_rounded),
+            ),
+          ],
         ),
         body: Center(
           child: InteractiveViewer(

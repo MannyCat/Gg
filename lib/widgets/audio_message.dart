@@ -32,12 +32,43 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   String? _error;
+  double _speed = 1.0;
+  static const _speeds = [1.0, 1.5, 2.0];
 
   @override
   void initState() {
     super.initState();
     final seconds = widget.durationSeconds ?? 0;
     if (seconds > 0) _duration = Duration(seconds: seconds);
+  }
+
+  Future<void> _cycleSpeed() async {
+    final current = _speeds.indexOf(_speed);
+    final next = _speeds[(current + 1) % _speeds.length];
+    setState(() => _speed = next);
+    final controller = _controller;
+    if (controller != null && controller.value.isInitialized) {
+      try {
+        await controller.setPlaybackSpeed(next);
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _seekToFraction(double fraction) async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final total = _duration > Duration.zero
+        ? _duration
+        : controller.value.duration;
+    if (total <= Duration.zero) return;
+    final clamped = fraction.clamp(0.0, 1.0).toDouble();
+    final target = Duration(
+      milliseconds: (total.inMilliseconds * clamped).round(),
+    );
+    try {
+      await controller.seekTo(target);
+      if (mounted) setState(() => _position = target);
+    } catch (_) {}
   }
 
   @override
@@ -90,6 +121,9 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
       if (controller.value.duration > Duration.zero) {
         _duration = controller.value.duration;
       }
+      try {
+        await controller.setPlaybackSpeed(_speed);
+      } catch (_) {}
       await controller.play();
       if (mounted) {
         setState(() {
@@ -240,20 +274,73 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 5),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(2),
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 3,
-                      backgroundColor: subtle.withValues(alpha: 0.35),
-                      valueColor: AlwaysStoppedAnimation<Color>(fg),
-                    ),
+                  const SizedBox(height: 4),
+                  LayoutBuilder(
+                    builder: (_, constraints) {
+                      final width = constraints.maxWidth;
+                      void seekAt(Offset local) {
+                        if (width <= 0) return;
+                        _seekToFraction(local.dx / width);
+                      }
+
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (d) => seekAt(d.localPosition),
+                        onHorizontalDragUpdate: (d) => seekAt(d.localPosition),
+                        child: SizedBox(
+                          height: 16,
+                          child: Center(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: LinearProgressIndicator(
+                                value: progress,
+                                minHeight: 4,
+                                backgroundColor:
+                                    subtle.withValues(alpha: 0.35),
+                                valueColor: AlwaysStoppedAnimation<Color>(fg),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${_fmt(_position)} / ${_fmt(total)}',
-                    style: TextStyle(fontSize: 10, color: subtle),
+                  const SizedBox(height: 1),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${_fmt(_position)} / ${_fmt(total)}',
+                        style: TextStyle(fontSize: 10, color: subtle),
+                      ),
+                      const Spacer(),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _cycleSpeed,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: widget.mine
+                                ? Colors.black12
+                                : Colors.white12,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            _speed == 1.0
+                                ? '1×'
+                                : '${_speed.toStringAsFixed(1).replaceFirst('.0', '')}×',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              color: fg,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

@@ -3,45 +3,62 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 import 'api.dart';
+import 'realtime.dart';
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'settings.dart';
 import 'util.dart';
 import 'widgets/neo_loader.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
+  await AppSettings.load();
+  _applySystemBars();
+  runApp(const NeoApp());
+}
+
+void _applySystemBars() {
+  SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle(
     statusBarColor: ink,
     statusBarIconBrightness: Brightness.light,
     systemNavigationBarColor: ink,
     systemNavigationBarIconBrightness: Brightness.light,
   ));
-  runApp(const NeoApp());
 }
 
 class NeoApp extends StatelessWidget {
   const NeoApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'Grustnogram Neo',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          brightness: Brightness.dark,
-          scaffoldBackgroundColor: ink,
-          colorScheme:
-              const ColorScheme.dark(primary: Colors.white, surface: panel),
-          textTheme: GoogleFonts.manropeTextTheme(ThemeData.dark().textTheme),
-          useMaterial3: true,
-          splashFactory: InkSparkle.splashFactory,
-          appBarTheme: const AppBarTheme(
-            backgroundColor: ink,
-            surfaceTintColor: Colors.transparent,
+  Widget build(BuildContext context) {
+    // Перестраиваем всё приложение при смене AMOLED-темы или размера шрифта.
+    return ValueListenableBuilder<bool>(
+      valueListenable: AppSettings.amoled,
+      builder: (_, amoled, __) => ValueListenableBuilder<double>(
+        valueListenable: AppSettings.chatFontSize,
+        builder: (_, __, ___) => MaterialApp(
+          title: 'Grustnogram Neo',
+          debugShowCheckedModeBanner: false,
+          scaffoldMessengerKey: neoMessengerKey,
+          theme: ThemeData(
+            brightness: Brightness.dark,
+            scaffoldBackgroundColor: ink,
+            colorScheme:
+                ColorScheme.dark(primary: Colors.white, surface: panel),
+            textTheme: GoogleFonts.manropeTextTheme(ThemeData.dark().textTheme),
+            useMaterial3: true,
+            splashFactory: InkSparkle.splashFactory,
+            appBarTheme: AppBarTheme(
+              backgroundColor: ink,
+              surfaceTintColor: Colors.transparent,
+            ),
           ),
+          home: const Gate(),
         ),
-        home: const Gate(),
-      );
+      ),
+    );
+  }
 }
 
 /// Решает, что показать при запуске: вход или ленту.
@@ -77,7 +94,7 @@ class _GateState extends State<Gate> {
       // Разлогиниваем только при явном отказе в авторизации (код 4 / 401 / 403).
       // Ошибки сервера, 404 и прочие 4xx не повод стирать сессию.
       if (e.isAuth) {
-        await Api.logout();
+        await Api.logout(remote: false);
         signed = false;
       } else {
         signed = true;
@@ -85,6 +102,10 @@ class _GateState extends State<Gate> {
     } catch (_) {
       // Нет сети или таймаут: сессию сохраняем, ошибки покажет лента.
       signed = true;
+    }
+    if (signed) {
+      // Подключаем realtime-канал заранее, чтобы к открытию чата он уже был готов.
+      Realtime.instance.start();
     }
     // Досматриваем прелоадер до конца, даже если сервер ответил мгновенно.
     final left = _minSplash - DateTime.now().difference(_startedAt);

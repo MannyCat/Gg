@@ -7,11 +7,14 @@ import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../app_info.dart';
+import '../outbox.dart';
+import '../realtime.dart';
 import '../updates.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/post_card.dart';
 import '../widgets/update_ui.dart';
+import 'chat_screen.dart';
 import 'circles_screen.dart';
 import 'edit_profile_screen.dart';
 import 'login_screen.dart';
@@ -19,6 +22,7 @@ import 'posts_list_screen.dart';
 import 'profile_screen.dart';
 import 'search_screen.dart';
 import 'secrets_screen.dart';
+import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -90,6 +94,11 @@ class _HomeScreenState extends State<HomeScreen> {
       me == null ? null : pick(me!, ['id', 'user_id'])?.toString();
 
   Timer? _monthTimer;
+  Timer? _outboxTimer;
+  VoidCallback? _inboxUnsub;
+  String? _inboxUserId;
+  String _lastNotificationKey = '';
+  DateTime _lastNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   String _sadMonthLabel() {
     final month = DateTime.now().month;
@@ -117,12 +126,150 @@ class _HomeScreenState extends State<HomeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _checkUpdates(silent: true);
     });
+    // Очередь офлайн-отправки: пробуем отправить при запуске и периодически.
+    Outbox.flush().then((sent) {
+      if (sent > 0 && mounted) _refreshFeed();
+    });
+    _outboxTimer = Timer.periodic(const Duration(seconds: 20), (_) {
+      if (neoOutboxCount.value > 0) {
+        Outbox.flush().then((sent) {
+          if (sent > 0 && mounted) _refreshFeed();
+        });
+      }
+    });
   }
 
   @override
   void dispose() {
     _monthTimer?.cancel();
+    _outboxTimer?.cancel();
+    _inboxUnsub?.call();
     super.dispose();
+  }
+
+  // ---------- realtime и уведомления о новых сообщениях ----------
+
+  void _bindInbox() {
+    final id = myId;
+    if (id == null || id.isEmpty || _inboxUserId == id) return;
+    _inboxUnsub?.call();
+    _inboxUserId = id;
+    _inboxUnsub = Realtime.instance.watchInbox(id, _onInboxMessage);
+    Realtime.instance.start();
+  }
+
+  void _onInboxMessage(Map<String, dynamic> data) {
+    if (!mounted) return;
+    if (truthy(data['my'])) return;
+    final circleId = text(
+      data,
+      ['id_circle', 'circle_id', 'chat_id', 'dialog_id'],
+    );
+    if (circleId.isNotEmpty && neoActiveChatId.value == circleId) {
+      // Эта беседа уже открыта — её обновит сам чат.
+      return;
+    }
+    final user = asMap(data['user']);
+    final nick = text(data, ['nickname'], text(user, ['nickname']));
+    final name = text(data, ['name'], text(user, ['name']));
+    final body = text(data, ['message', 'text'])
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final avatar = avatarUrl(user.isNotEmpty ? user : data);
+    final key = '$circleId|$nick|$body';
+    final now = DateTime.now();
+    if (key == _lastNotificationKey &&
+        now.difference(_lastNotificationAt).inSeconds < 3) {
+      return;
+    }
+    _lastNotificationKey = key;
+    _lastNotificationAt = now;
+    _showMessageNotification(
+      circleId: circleId,
+      nick: nick,
+      name: name,
+      body: body,
+      avatar: avatar,
+    );
+  }
+
+  void _showMessageNotification({
+    required String circleId,
+    required String nick,
+    required String name,
+    required String body,
+    String? avatar,
+  }) {
+    final messenger = neoMessengerKey.currentState;
+    if (messenger == null) return;
+    final who = nick.isNotEmpty
+        ? (name.isNotEmpty ? '$name (@$nick)' : '@$nick')
+        : (name.isNotEmpty ? name : 'Новое сообщение');
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 5),
+        behavior: SnackBarBehavior.floating,
+        content: Row(
+          children: [
+            const Icon(Icons.chat_bubble_outline_rounded, size: 18),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    who,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                  Text(
+                    body.isEmpty ? 'Пришло новое сообщение' : body,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        action: circleId.isEmpty
+            ? null
+            : SnackBarAction(
+                label: 'Открыть',
+                onPressed: () => _openChatFromNotification(
+                  circleId: circleId,
+                  nick: nick,
+                  name: name,
+                  avatar: avatar,
+                ),
+              ),
+      ),
+    );
+  }
+
+  void _openChatFromNotification({
+    required String circleId,
+    required String nick,
+    required String name,
+    String? avatar,
+  }) {
+    if (neoActiveChatId.value == circleId) return;
+    final personal = nick.isNotEmpty || name.isNotEmpty;
+    _push(ChatScreen(
+      circleId: circleId,
+      title: name.isNotEmpty ? name : (nick.isNotEmpty ? '@$nick' : 'Беседа'),
+      peerNickname: personal && nick.isNotEmpty ? nick : null,
+      peerName: personal && name.isNotEmpty ? name : null,
+      peerAvatar: personal ? avatar : null,
+      circleChat: !personal,
+    ));
   }
 
   void _push(Widget page) =>
@@ -135,6 +282,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final u = await Api.me();
       if (mounted) setState(() => me = u);
+      _bindInbox();
       await _loadProfilePosts(reset: true);
     } on ApiException catch (e) {
       if (e.isAuth) {
@@ -280,6 +428,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _logout() async {
+    _inboxUnsub?.call();
+    _inboxUnsub = null;
+    _inboxUserId = null;
+    Realtime.instance.stop();
     await Api.logout();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
@@ -455,6 +607,7 @@ class _HomeScreenState extends State<HomeScreen> {
           PopupMenuButton<String>(
             onSelected: (v) {
               if (v == 'logout') _logout();
+              if (v == 'settings') _push(const SettingsScreen());
               if (v == 'updates') _checkUpdates(silent: false);
               if (v == 'about') {
                 showAboutDialog(
@@ -468,6 +621,10 @@ class _HomeScreenState extends State<HomeScreen> {
               }
             },
             itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'settings',
+                child: Text('Настройки'),
+              ),
               PopupMenuItem(
                 value: 'updates',
                 child: Text('Проверить обновления'),
