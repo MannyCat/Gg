@@ -326,6 +326,21 @@ bool isAudioLink(String url) {
 
 String postId(Map p) => text(p, ['id', 'post_id']);
 
+/// Уникальный ключ записи в списках. У репоста это `repost_id`, у обычной
+/// публикации — `id`: оригинал и его репост имеют одинаковый `id`, поэтому
+/// без префикса они считались бы одной и той же записью.
+String postRecordKey(Map p) {
+  if (truthy(p['repost'])) {
+    final repostId = text(p, ['repost_id']);
+    if (repostId.isNotEmpty) return 'r$repostId';
+  }
+  return 'p${postId(p)}';
+}
+
+/// Идентификатор записи репоста (только для строк с `repost == 1`).
+String postRepostId(Map p) =>
+    truthy(p['repost']) ? text(p, ['repost_id']) : '';
+
 int _countOf(dynamic v) {
   if (v is num) return v.toInt();
   if (v is String) return int.tryParse(v) ?? 0;
@@ -377,7 +392,9 @@ List<String> tagsOf(Map p) {
   if (raw is! List) return [];
   final out = <String>[];
   for (final t in raw) {
-    final s = t is Map ? text(t, ['tag', 'title', 'name', 'text']) : (t?.toString() ?? '');
+    final s = t is Map
+        ? text(t, ['tag', 'title', 'name', 'text'])
+        : (t?.toString() ?? '');
     final clean = s.replaceFirst(RegExp(r'^#'), '').trim();
     if (clean.isNotEmpty && !out.contains(clean)) out.add(clean);
   }
@@ -419,41 +436,68 @@ String plural(int n, String one, String few, String many) {
   return many;
 }
 
-/// Понятная подпись типа события из /notifications.
-String eventLabel(Map<String, dynamic> item) {
+/// Разобранное уведомление из /notifications: автор, действие и превью.
+/// Автор и текст показываются отдельными зонами, чтобы клик по нику вёл
+/// в профиль, а клик по телу — к публикации/секрету (как на сайте).
+({String nick, String action, String preview}) eventParts(
+  Map<String, dynamic> item,
+) {
   final d = asMap(item['data']);
   final type = text(item, ['type']).toLowerCase();
-  final nick = text(d, ['nickname'], text(item, ['nickname', 'author_nickname']));
-  final who = nick.isEmpty ? 'Кто-то' : '@$nick';
-  final body = text(d, ['text', 'message', 'comment']);
+  final nick = text(d, ['nickname'], text(item, ['nickname', 'author_nickname']))
+      .replaceFirst(RegExp(r'^@'), '');
+  final body = text(d, ['text', 'message', 'comment']).trim();
+  String action;
+  var preview = body;
   switch (type) {
     case 'follow':
     case 'follower':
-      return '$who подписался на вас';
+      action = 'подписался на вас';
+      preview = '';
     case 'like':
     case 'likes':
-      return '$who оценил вашу публикацию';
+      action = 'разбил сердце';
+      preview = '';
     case 'comment':
     case 'comments':
-      return '$who оставил комментарий${body.isEmpty ? '' : ': $body'}';
+      action = 'оставил комментарий';
     case 'reply':
-      return '$who ответил на комментарий${body.isEmpty ? '' : ': $body'}';
+      action = 'ответил на комментарий';
     case 'repost':
-      return '$who поделился вашей публикацией';
+      action = 'поделился вашей публикацией';
+      preview = '';
+    case 'link':
+    case 'circle':
+      action = 'погрустил о вас';
     case 'mention':
     case 'tag':
-      return '$who упомянул вас${body.isEmpty ? '' : ': $body'}';
+      action = 'упомянул вас';
     case 'secret':
     case 'secret_comment':
-      return '$who ответил вам по секрету${body.isEmpty ? '' : ': $body'}';
-    case 'circle':
+      action = 'ответил вам по секрету';
     case 'circle_request':
-      return body.isEmpty ? '$who приглашает в кружок' : '$who: $body';
+      action = 'приглашает в кружок';
     default:
-      if (body.isNotEmpty) return '$who: $body';
-      final fallback = text(item, ['text', 'message']);
-      return fallback.isEmpty ? 'Новое событие' : fallback;
+      action = 'новое событие';
+      if (preview.isEmpty) preview = text(item, ['text', 'message']).trim();
   }
+  return (nick: nick, action: action, preview: preview);
+}
+
+/// Понятная подпись типа события из /notifications.
+String eventLabel(Map<String, dynamic> item) {
+  final parts = eventParts(item);
+  final who = parts.nick.isEmpty ? 'Кто-то' : '@${parts.nick}';
+  final tail = parts.preview.isEmpty ? '' : ': ${parts.preview}';
+  return '$who ${parts.action}$tail';
+}
+
+/// Непрочитано ли уведомление. Сервер хранит флаг в `data.read`
+/// (`"0"`/`"1"`), но встречается и верхнеуровневый `read`.
+bool notificationUnread(Map<String, dynamic> item) {
+  final d = asMap(item['data']);
+  final raw = d['read'] ?? item['read'];
+  return raw != null && !truthy(raw);
 }
 
 IconData eventIcon(Map<String, dynamic> item) {
@@ -463,7 +507,7 @@ IconData eventIcon(Map<String, dynamic> item) {
       return Icons.person_add_alt_1;
     case 'like':
     case 'likes':
-      return Icons.favorite_border;
+      return Icons.heart_broken_outlined;
     case 'comment':
     case 'comments':
     case 'reply':
@@ -473,10 +517,61 @@ IconData eventIcon(Map<String, dynamic> item) {
     case 'mention':
     case 'tag':
       return Icons.alternate_email_rounded;
+    case 'link':
+      return Icons.alternate_email_rounded;
     case 'circle':
     case 'circle_request':
       return Icons.forum_outlined;
+    case 'secret_comment':
+    case 'secret':
+      return Icons.lock_outline_rounded;
     default:
       return Icons.notifications_none;
   }
+}
+
+String _notificationSlug(String raw, String route) {
+  var value = raw.trim();
+  if (value.isEmpty) return '';
+  final marker = '/$route/';
+  final at = value.indexOf(marker);
+  if (at >= 0) value = value.substring(at + marker.length);
+  return value.split('?').first.split('#').first.replaceAll(RegExp(r'/+$'), '');
+}
+
+/// Куда должна вести запись из /notifications.
+///
+/// Сайт использует `data.post_url` (а не `url`):
+/// - like / comment / link / circle → публикация (`/p/<post_url>`);
+/// - secret_comment → секрет (`/s/<post_url>`);
+/// - follow → профиль автора уведомления.
+/// Если цели нет, возвращается `none`, а карточка остаётся некликабельной.
+({String kind, String value, String commentId}) notificationTarget(
+  Map<String, dynamic> item,
+) {
+  final d = asMap(item['data']);
+  final type = text(item, ['type']).toLowerCase();
+  final nick =
+      text(d, ['nickname'], text(item, ['nickname', 'author_nickname']))
+          .replaceFirst(RegExp(r'^@'), '');
+  final rawPost = text(d, ['post_url', 'url']);
+  final commentId = text(item, ['id_comment'], text(d, ['id_comment']));
+  final profile = nick.isEmpty
+      ? (kind: 'none', value: '', commentId: '')
+      : (kind: 'profile', value: nick, commentId: '');
+
+  if (type == 'follow' || type == 'follower') return profile;
+
+  if (type == 'secret_comment' || type == 'secret') {
+    final slug = _notificationSlug(rawPost, 's');
+    return slug.isEmpty
+        ? profile
+        : (kind: 'secret', value: slug, commentId: commentId);
+  }
+
+  final slug = _notificationSlug(rawPost, 'p');
+  if (slug.isNotEmpty) {
+    return (kind: 'post', value: slug, commentId: commentId);
+  }
+  return profile;
 }

@@ -31,7 +31,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const pageSize = 20;
   static const feedTabs = <MapEntry<String, String>>[
     MapEntry('warm', 'Тёплое'),
@@ -79,6 +79,13 @@ class _HomeScreenState extends State<HomeScreen> {
   bool hasMoreProfilePosts = false;
   String? profilePostsError;
   int _profilePostsSeq = 0;
+  final List<Map<String, dynamic>> profileReposts = [];
+  Object? _profileRepostsCursor;
+  bool loadingProfileReposts = false;
+  bool loadingMoreProfileReposts = false;
+  bool hasMoreProfileReposts = false;
+  String? profileRepostsError;
+  int _profileRepostsSeq = 0;
 
   List<Map<String, dynamic>> events = [];
   bool loadingEvents = false;
@@ -97,6 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _outboxTimer;
   VoidCallback? _inboxUnsub;
   String? _inboxUserId;
+  String _inboxNick = '';
   String _lastNotificationKey = '';
   DateTime _lastNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -121,6 +129,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _syncRealtimeForeground();
     _scheduleMonthSwitch();
     _refreshFeed();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -141,20 +151,40 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _monthTimer?.cancel();
     _outboxTimer?.cancel();
     _inboxUnsub?.call();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _syncRealtimeForeground();
+  }
+
+  void _syncRealtimeForeground() {
+    final state = WidgetsBinding.instance.lifecycleState;
+    Realtime.instance.setForeground(
+      state == null || state == AppLifecycleState.resumed,
+    );
+  }
+
   // ---------- realtime и уведомления о новых сообщениях ----------
 
   void _bindInbox() {
     final id = myId;
-    if (id == null || id.isEmpty || _inboxUserId == id) return;
+    if (id == null || id.isEmpty) return;
+    final nick = me == null ? '' : text(me!, ['nickname']);
+    if (_inboxUserId == id && _inboxNick == nick) return;
     _inboxUnsub?.call();
     _inboxUserId = id;
-    _inboxUnsub = Realtime.instance.watchInbox(id, _onInboxMessage);
+    _inboxNick = nick;
+    _inboxUnsub = Realtime.instance.watchInbox(
+      id,
+      _onInboxMessage,
+      myNickname: nick.isEmpty ? null : nick,
+    );
     Realtime.instance.start();
   }
 
@@ -172,10 +202,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final user = asMap(data['user']);
     final nick = text(data, ['nickname'], text(user, ['nickname']));
     final name = text(data, ['name'], text(user, ['name']));
-    final body = text(data, ['message', 'text'])
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    final body =
+        text(data, ['message', 'text']).replaceAll(RegExp(r'\s+'), ' ').trim();
     final avatar = avatarUrl(user.isNotEmpty ? user : data);
+    final personalRaw = data['personal'];
+    final personal = personalRaw == null ? null : truthy(personalRaw);
+    final dialogTitle = text(data, ['dialog_title', 'title']);
     final key = '$circleId|$nick|$body';
     final now = DateTime.now();
     if (key == _lastNotificationKey &&
@@ -190,6 +222,8 @@ class _HomeScreenState extends State<HomeScreen> {
       name: name,
       body: body,
       avatar: avatar,
+      personal: personal,
+      dialogTitle: dialogTitle,
     );
   }
 
@@ -199,6 +233,8 @@ class _HomeScreenState extends State<HomeScreen> {
     required String name,
     required String body,
     String? avatar,
+    bool? personal,
+    String dialogTitle = '',
   }) {
     final messenger = neoMessengerKey.currentState;
     if (messenger == null) return;
@@ -248,6 +284,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   nick: nick,
                   name: name,
                   avatar: avatar,
+                  personal: personal,
+                  dialogTitle: dialogTitle,
                 ),
               ),
       ),
@@ -259,16 +297,21 @@ class _HomeScreenState extends State<HomeScreen> {
     required String nick,
     required String name,
     String? avatar,
+    bool? personal,
+    String dialogTitle = '',
   }) {
     if (neoActiveChatId.value == circleId) return;
-    final personal = nick.isNotEmpty || name.isNotEmpty;
+    final isPersonal = personal ?? (nick.isNotEmpty || name.isNotEmpty);
+    final title = dialogTitle.isNotEmpty
+        ? dialogTitle
+        : (name.isNotEmpty ? name : (nick.isNotEmpty ? '@$nick' : 'Беседа'));
     _push(ChatScreen(
       circleId: circleId,
-      title: name.isNotEmpty ? name : (nick.isNotEmpty ? '@$nick' : 'Беседа'),
-      peerNickname: personal && nick.isNotEmpty ? nick : null,
-      peerName: personal && name.isNotEmpty ? name : null,
-      peerAvatar: personal ? avatar : null,
-      circleChat: !personal,
+      title: title,
+      peerNickname: isPersonal && nick.isNotEmpty ? nick : null,
+      peerName: isPersonal && name.isNotEmpty ? name : null,
+      peerAvatar: isPersonal ? avatar : null,
+      circleChat: !isPersonal,
     ));
   }
 
@@ -283,7 +326,10 @@ class _HomeScreenState extends State<HomeScreen> {
       final u = await Api.me();
       if (mounted) setState(() => me = u);
       _bindInbox();
-      await _loadProfilePosts(reset: true);
+      await Future.wait([
+        _loadProfilePosts(reset: true),
+        _loadProfileReposts(reset: true),
+      ]);
     } on ApiException catch (e) {
       if (e.isAuth) {
         await _logout();
@@ -310,23 +356,31 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() => loadingMore = true);
     }
     try {
-      final raw = await Api.feed(
+      final previousCursor = reset ? null : cursor;
+      final page = await Api.feedPage(
         limit: pageSize,
         tab: feedTab,
-        offsetPostId: reset ? null : cursor,
+        offsetPostId: previousCursor,
       );
-      final list = raw.whereType<Map>().map(asMap).toList();
+      final list = page.items.whereType<Map>().map(asMap).toList();
+      final nextCursor = page.lastPostId;
       if (!mounted) return;
       setState(() {
         if (reset) {
           posts = [];
           cursor = null;
         }
-        final known = posts.map(postId).toSet();
-        final fresh = list.where((p) => !known.contains(postId(p))).toList();
+        final known = posts.map(postRecordKey).toSet();
+        final fresh = list
+            .where((p) => !known.contains(postRecordKey(p)))
+            .toList();
         posts.addAll(fresh);
-        hasMore = list.length >= pageSize && fresh.isNotEmpty;
-        if (list.isNotEmpty) cursor = postId(list.last);
+        final cursorMoved = nextCursor != null &&
+            '$nextCursor' != '${previousCursor ?? ''}';
+        if (nextCursor != null) cursor = nextCursor;
+        hasMore = nextCursor != null &&
+            list.length >= pageSize &&
+            (fresh.isNotEmpty || cursorMoved);
       });
     } on ApiException catch (e) {
       if (e.isAuth) {
@@ -376,8 +430,10 @@ class _HomeScreenState extends State<HomeScreen> {
           profilePosts.clear();
           hasMoreProfilePosts = false;
         }
-        final known = profilePosts.map(postId).toSet();
-        final fresh = list.where((p) => !known.contains(postId(p))).toList();
+        final known = profilePosts.map(postRecordKey).toSet();
+        final fresh = list
+            .where((p) => !known.contains(postRecordKey(p)))
+            .toList();
         profilePosts.addAll(fresh);
         hasMoreProfilePosts =
             list.length >= profilePageSize && fresh.isNotEmpty;
@@ -398,6 +454,88 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() {
           loadingProfilePosts = false;
           loadingMoreProfilePosts = false;
+        });
+      }
+    }
+  }
+
+  /// Свои репосты для вкладки «Профиль». Отдельного списка репостов по
+  /// пользователю у API нет, поэтому берём ленту «Моё» (`my=1`) и оставляем
+  /// только записи, где автор репоста — текущий пользователь.
+  Future<void> _loadProfileReposts({bool reset = false}) async {
+    final id = myId;
+    if (id == null) return;
+    if (!reset && (loadingMoreProfileReposts || !hasMoreProfileReposts)) {
+      return;
+    }
+    final seq = ++_profileRepostsSeq;
+    if (mounted) {
+      setState(() {
+        if (reset) {
+          loadingProfileReposts = true;
+          loadingMoreProfileReposts = false;
+          profileRepostsError = null;
+        } else {
+          loadingMoreProfileReposts = true;
+        }
+      });
+    }
+    try {
+      var cursor = reset ? null : _profileRepostsCursor;
+      var more = false;
+      final collected = <Map<String, dynamic>>[];
+      // Репосты в ленте перемешаны с публикациями подписок, поэтому за один
+      // раз просматриваем до трёх страниц, пока не наберём репосты.
+      for (var step = 0; step < 3; step++) {
+        final previous = cursor;
+        final page = await Api.feedPage(
+          limit: pageSize,
+          tab: 'own',
+          offsetPostId: cursor,
+        );
+        final list = page.items.whereType<Map>().map(asMap).toList();
+        if (!mounted || seq != _profileRepostsSeq) return;
+        for (final p in list) {
+          if (!truthy(p['repost'])) continue;
+          final ru = asMap(p['repost_user']);
+          if (pick(ru, ['id', 'user_id'])?.toString() != id) continue;
+          collected.add(p);
+        }
+        cursor = page.lastPostId;
+        final moved = cursor != null && '$cursor' != '${previous ?? ''}';
+        more = moved && list.length >= pageSize;
+        if (!more || collected.isNotEmpty) break;
+      }
+      if (!mounted || seq != _profileRepostsSeq) return;
+      setState(() {
+        if (reset) {
+          profileReposts.clear();
+          _profileRepostsCursor = null;
+        }
+        final known = profileReposts.map(postRecordKey).toSet();
+        final fresh =
+            collected.where((p) => !known.contains(postRecordKey(p))).toList();
+        profileReposts.addAll(fresh);
+        _profileRepostsCursor = cursor;
+        hasMoreProfileReposts = more;
+        if (reset) profileRepostsError = null;
+      });
+    } catch (e) {
+      if (!mounted || seq != _profileRepostsSeq) return;
+      if (e is ApiException && e.isAuth) {
+        await _logout();
+        return;
+      }
+      if (reset) {
+        setState(() => profileRepostsError = cleanError(e));
+      } else {
+        snack(context, cleanError(e));
+      }
+    } finally {
+      if (mounted && seq == _profileRepostsSeq) {
+        setState(() {
+          loadingProfileReposts = false;
+          loadingMoreProfileReposts = false;
         });
       }
     }
@@ -431,6 +569,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _inboxUnsub?.call();
     _inboxUnsub = null;
     _inboxUserId = null;
+    _inboxNick = '';
     Realtime.instance.stop();
     await Api.logout();
     if (!mounted) return;
@@ -636,71 +775,80 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       ),
       body: IndexedStack(
-          index: tab,
-          children: [
-            _feed(),
-            SecretsTab(key: secretsKey, myId: myId),
-            _events(),
-            const CirclesTab(),
-            _profile(),
-          ],
-        ),
-        floatingActionButton: tab == 0
-            ? FloatingActionButton(
-                onPressed: _composePost,
-                backgroundColor: Colors.white,
-                foregroundColor: Colors.black,
-                child: const Icon(Icons.add_rounded),
-              )
-            : tab == 1
-                ? FloatingActionButton(
-                    onPressed: _composeSecret,
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.black,
-                    child: const Icon(Icons.lock_outline_rounded),
-                  )
-                : null,
-        bottomNavigationBar: NavigationBar(
-          backgroundColor: const Color(0xFF111111),
-          indicatorColor: Colors.white12,
-          selectedIndex: tab,
-          onDestinationSelected: (v) {
-            setState(() => tab = v);
-            if (v == 1) secretsKey.currentState?.reload();
-            if (v == 2) _loadEvents();
-            if (v == 4 && profilePosts.isEmpty && !loadingProfilePosts) {
-              _loadProfilePosts(reset: true);
-            }
-          },
-          destinations: const [
-            NavigationDestination(
-              icon: Icon(Icons.dynamic_feed_outlined),
-              selectedIcon: Icon(Icons.dynamic_feed),
-              label: 'Лента',
+        index: tab,
+        children: [
+          _feed(),
+          SecretsTab(key: secretsKey, myId: myId),
+          _events(),
+          const CirclesTab(),
+          _profile(),
+        ],
+      ),
+      floatingActionButton: tab == 0
+          ? FloatingActionButton(
+              onPressed: _composePost,
+              backgroundColor: Colors.white,
+              foregroundColor: Colors.black,
+              child: const Icon(Icons.add_rounded),
+            )
+          : tab == 1
+              ? FloatingActionButton(
+                  onPressed: _composeSecret,
+                  backgroundColor: Colors.white,
+                  foregroundColor: Colors.black,
+                  child: const Icon(Icons.lock_outline_rounded),
+                )
+              : null,
+      bottomNavigationBar: NavigationBar(
+        backgroundColor: const Color(0xFF111111),
+        indicatorColor: Colors.white12,
+        selectedIndex: tab,
+        onDestinationSelected: (v) {
+          setState(() => tab = v);
+          if (v == 1) secretsKey.currentState?.reload();
+          if (v == 2) _loadEvents();
+          if (v == 4) {
+            if (!loadingProfilePosts) _loadProfilePosts(reset: true);
+            if (!loadingProfileReposts) _loadProfileReposts(reset: true);
+          }
+        },
+        destinations: [
+          const NavigationDestination(
+            icon: Icon(Icons.dynamic_feed_outlined),
+            selectedIcon: Icon(Icons.dynamic_feed),
+            label: 'Лента',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.lock_outline),
+            selectedIcon: Icon(Icons.lock),
+            label: 'Секреты',
+          ),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: events.any(notificationUnread),
+              smallSize: 8,
+              child: const Icon(Icons.notifications_none),
             ),
-            NavigationDestination(
-              icon: Icon(Icons.lock_outline),
-              selectedIcon: Icon(Icons.lock),
-              label: 'Секреты',
+            selectedIcon: Badge(
+              isLabelVisible: events.any(notificationUnread),
+              smallSize: 8,
+              child: const Icon(Icons.notifications),
             ),
-            NavigationDestination(
-              icon: Icon(Icons.notifications_none),
-              selectedIcon: Icon(Icons.notifications),
-              label: 'События',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.forum_outlined),
-              selectedIcon: Icon(Icons.forum),
-              label: 'Кружки',
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.person_outline),
-              selectedIcon: Icon(Icons.person),
-              label: 'Профиль',
-            ),
-          ],
-        ),
-      );
+            label: 'События',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.forum_outlined),
+            selectedIcon: Icon(Icons.forum),
+            label: 'Кружки',
+          ),
+          const NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            selectedIcon: Icon(Icons.person),
+            label: 'Профиль',
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _refreshCurrent() async {
@@ -792,14 +940,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ...posts.map((p) {
-              final id = postId(p);
+              final recordKey = postRecordKey(p);
               return PostCard(
-                key: ValueKey('feed-$feedTab-$id-${posts.indexOf(p)}'),
+                key: ValueKey('feed-$feedTab-$recordKey'),
                 post: p,
                 myId: myId,
+                onReposted: () {
+                  _loadFeed(reset: true);
+                  _loadProfilePosts(reset: true);
+                  _loadProfileReposts(reset: true);
+                },
                 onDeleted: () {
                   if (mounted) {
-                    setState(() => posts.removeWhere((x) => postId(x) == id));
+                    setState(() => posts
+                        .removeWhere((x) => postRecordKey(x) == recordKey));
                   }
                 },
               );
@@ -848,44 +1002,249 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
 
+  void _markEventRead(Map<String, dynamic> item) {
+    if (!mounted) return;
+    final d = Map<String, dynamic>.from(asMap(item['data']));
+    if (truthy(d['read']) || truthy(item['read'])) return;
+    d['read'] = '1';
+    setState(() {
+      item['read'] = '1';
+      item['data'] = d;
+    });
+  }
+
+  void _openEventProfile(Map<String, dynamic> item, String nick) {
+    final value = nick.replaceFirst(RegExp(r'^@'), '').trim();
+    if (value.isEmpty) return;
+    _markEventRead(item);
+    _push(PublicProfile(nickname: value));
+  }
+
+  void _openEventTarget(
+    Map<String, dynamic> item,
+    ({String kind, String value, String commentId}) target,
+  ) {
+    if (target.kind == 'none' || target.value.isEmpty) return;
+    _markEventRead(item);
+    _openNotification(target);
+  }
+
   Widget _eventTile(Map<String, dynamic> item) {
     final d = asMap(item['data']);
-    final readRaw = item['read'];
-    final unread = readRaw != null && !truthy(readRaw);
-    final nick = text(d, ['nickname'], text(item, ['nickname']));
-    final postUrl = text(d, ['url']);
+    final unread = notificationUnread(item);
+    final parts = eventParts(item);
+    final nick = parts.nick;
+    final name = text(d, ['name'], nick.isEmpty ? 'Грустнограм' : nick);
+    final avatarLink = avatarUrl(d) ?? avatarUrl(item);
     final when = timeAgo(item['created_at'] ?? item['created']);
-    final label = eventLabel(item);
+    final target = notificationTarget(item);
+    final canOpenBody = target.kind != 'none' && target.value.isNotEmpty;
+    final postImg = text(d, ['post_img']);
+    final hasThumb = postImg.startsWith('http');
+    final hasProfile = nick.isNotEmpty;
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       decoration: BoxDecoration(
         color: panel,
         borderRadius: BorderRadius.circular(16),
+        border: unread
+            ? Border.all(color: Colors.white24)
+            : Border.all(color: Colors.white.withValues(alpha: 0.04)),
       ),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: Colors.white10,
-          child: Icon(eventIcon(item), color: Colors.white70),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 11, 10, 11),
+          child: Row(
+            children: [
+              GestureDetector(
+                onTap:
+                    hasProfile ? () => _openEventProfile(item, nick) : null,
+                behavior: HitTestBehavior.opaque,
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    avatar(
+                      name,
+                      radius: 22,
+                      fontSize: 15,
+                      url: avatarLink,
+                    ),
+                    Positioned(
+                      right: -3,
+                      bottom: -3,
+                      child: Container(
+                        width: 20,
+                        height: 20,
+                        decoration: BoxDecoration(
+                          color: soft,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: panel, width: 2),
+                        ),
+                        child: Icon(
+                          eventIcon(item),
+                          size: 11,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    GestureDetector(
+                      onTap: hasProfile
+                          ? () => _openEventProfile(item, nick)
+                          : null,
+                      behavior: HitTestBehavior.opaque,
+                      child: Text(
+                        hasProfile ? '@$nick' : name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    GestureDetector(
+                      onTap: canOpenBody
+                          ? () => _openEventTarget(item, target)
+                          : null,
+                      behavior: HitTestBehavior.opaque,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            parts.action,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              height: 1.3,
+                              fontSize: 13,
+                              color: unread ? Colors.white : Colors.white70,
+                              fontWeight:
+                                  unread ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
+                          if (parts.preview.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                parts.preview,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontSize: 12,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ),
+                          if (when.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    when,
+                                    style: const TextStyle(
+                                      color: Colors.white38,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                  if (canOpenBody) ...[
+                                    const SizedBox(width: 4),
+                                    const Icon(
+                                      Icons.chevron_right_rounded,
+                                      color: Colors.white30,
+                                      size: 14,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (hasThumb) ...[
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: canOpenBody
+                      ? () => _openEventTarget(item, target)
+                      : null,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.network(
+                      postImg,
+                      width: 48,
+                      height: 48,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) =>
+                          const SizedBox(width: 48, height: 48),
+                    ),
+                  ),
+                ),
+              ],
+              if (unread)
+                const Padding(
+                  padding: EdgeInsets.only(left: 8),
+                  child: CircleAvatar(
+                    radius: 3.5,
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+            ],
+          ),
         ),
-        title: Text(label, style: const TextStyle(height: 1.4)),
-        subtitle: when.isEmpty
-            ? null
-            : Text(when, style: const TextStyle(color: Colors.white38, fontSize: 11)),
-        trailing: unread
-            ? const CircleAvatar(radius: 4, backgroundColor: Colors.white)
-            : null,
-        onTap: () {
-          if (postUrl.isNotEmpty) {
-            _push(PostDetailScreen(url: postUrl, myId: myId));
-          } else if (nick.isNotEmpty) {
-            _push(PublicProfile(nickname: nick));
-          }
-        },
       ),
     );
   }
 
+  void _openNotification(
+    ({String kind, String value, String commentId}) target,
+  ) {
+    switch (target.kind) {
+      case 'post':
+        _push(PostDetailScreen(
+          url: target.value,
+          myId: myId,
+          openComments: target.commentId.isNotEmpty,
+          commentId: target.commentId.isEmpty ? null : target.commentId,
+        ));
+      case 'secret':
+        _push(SecretDetailScreen(url: target.value));
+      case 'profile':
+        _push(PublicProfile(nickname: target.value));
+    }
+  }
+
   // ---------- профиль ----------
+
+  void _openUserList({required String title, required bool followers}) {
+    final id = myId;
+    if (id == null) return;
+    Future<List<dynamic>> load({Object? offsetId}) => followers
+        ? Api.followers(id, limit: 10, offsetId: offsetId)
+        : Api.following(id, limit: 10, offsetId: offsetId);
+    _push(UserListScreen(
+      title: title,
+      loader: () => load(),
+      moreLoader: (offsetId) => load(offsetId: offsetId),
+      ownerId: id,
+      myId: id,
+    ));
+  }
 
   Widget _profile() {
     final u = me;
@@ -897,7 +1256,8 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(meError!, textAlign: TextAlign.center,
+                Text(meError!,
+                    textAlign: TextAlign.center,
                     style: const TextStyle(color: muted)),
                 const SizedBox(height: 10),
                 OutlinedButton(
@@ -952,8 +1312,20 @@ class _HomeScreenState extends State<HomeScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              statColumn('Подписчики', followers),
-              statColumn('Подписки', following),
+              statColumn(
+                'Подписчики',
+                followers,
+                onTap: id == null
+                    ? null
+                    : () => _openUserList(title: 'Подписчики', followers: true),
+              ),
+              statColumn(
+                'Подписки',
+                following,
+                onTap: id == null
+                    ? null
+                    : () => _openUserList(title: 'Подписки', followers: false),
+              ),
               statColumn('Публикации', postsCount),
             ],
           ),
@@ -972,6 +1344,38 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: const Icon(Icons.edit_outlined),
             label: const Text('Редактировать профиль'),
           ),
+          if (id != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () =>
+                        _openUserList(title: 'Подписчики', followers: true),
+                    icon: const Icon(Icons.people_outline, size: 18),
+                    label: Text(
+                      followers == null
+                          ? 'Подписчики'
+                          : 'Подписчики (${followers is List ? followers.length : followers})',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: () =>
+                        _openUserList(title: 'Подписки', followers: false),
+                    icon: const Icon(Icons.person_add_alt_outlined, size: 18),
+                    label: Text(
+                      following == null
+                          ? 'Подписки'
+                          : 'Подписки (${following is List ? following.length : following})',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 26),
           const Text(
             'Мои публикации',
@@ -979,50 +1383,26 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 8),
           ..._profilePostsWidgets(),
+          const SizedBox(height: 20),
+          const Text(
+            'Репосты',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 8),
+          ..._profileRepostsWidgets(),
           const SizedBox(height: 22),
           OutlinedButton.icon(
             onPressed: () => _push(
               PostsListScreen(
                 title: 'Закладки',
                 myId: myId,
-                loader: (offset) => Api.favoritePosts(limit: pageSize, offset: offset),
+                loader: (offset) =>
+                    Api.favoritePosts(limit: pageSize, offset: offset),
               ),
             ),
             icon: const Icon(Icons.bookmark_border_rounded),
             label: const Text('Закладки'),
           ),
-          if (id != null) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _push(
-                      UserListScreen(
-                        title: 'Подписчики',
-                        loader: () => Api.followers(id),
-                      ),
-                    ),
-                    icon: const Icon(Icons.people_outline, size: 18),
-                    label: const Text('Подписчики'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () => _push(
-                      UserListScreen(
-                        title: 'Подписки',
-                        loader: () => Api.following(id),
-                      ),
-                    ),
-                    icon: const Icon(Icons.person_add_alt_outlined, size: 18),
-                    label: const Text('Подписки'),
-                  ),
-                ),
-              ],
-            ),
-          ],
           const SizedBox(height: 10),
           OutlinedButton.icon(
             onPressed: () => _push(
@@ -1104,15 +1484,19 @@ class _HomeScreenState extends State<HomeScreen> {
       ));
     }
     for (final p in profilePosts) {
-      final pid = postId(p);
+      final recordKey = postRecordKey(p);
       out.add(PostCard(
-        key: ValueKey('my-profile-$pid'),
+        key: ValueKey('my-profile-$recordKey'),
         post: p,
         myId: myId,
+        onReposted: () {
+          _loadProfilePosts(reset: true);
+          _loadProfileReposts(reset: true);
+        },
         onDeleted: () {
           if (mounted) {
             setState(() =>
-                profilePosts.removeWhere((x) => postId(x) == pid));
+                profilePosts.removeWhere((x) => postRecordKey(x) == recordKey));
           }
         },
         onChanged: () {},
@@ -1123,6 +1507,91 @@ class _HomeScreenState extends State<HomeScreen> {
         child: TextButton(
           onPressed: loadingMoreProfilePosts ? null : () => _loadProfilePosts(),
           child: Text(loadingMoreProfilePosts ? 'Загружаем…' : 'Показать ещё'),
+        ),
+      ));
+    }
+    return out;
+  }
+
+  List<Widget> _profileRepostsWidgets() {
+    final out = <Widget>[];
+    if (loadingProfileReposts && profileReposts.isEmpty) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 18),
+          child: AppSpinner(),
+        ),
+      ];
+    }
+    if (profileRepostsError != null && profileReposts.isEmpty) {
+      return [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: panel,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Репосты не загрузились',
+                  style: TextStyle(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 6),
+              Text(profileRepostsError!,
+                  style: const TextStyle(color: muted, fontSize: 12)),
+              TextButton(
+                onPressed: () => _loadProfileReposts(reset: true),
+                child: const Text('Повторить'),
+              ),
+            ],
+          ),
+        ),
+      ];
+    }
+    if (profileReposts.isEmpty) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 8),
+          child: Text('Репостов пока нет.', style: TextStyle(color: muted)),
+        ),
+      ];
+    }
+    if (profileRepostsError != null) {
+      out.add(Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Text(
+          profileRepostsError!,
+          style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+        ),
+      ));
+    }
+    for (final p in profileReposts) {
+      final recordKey = postRecordKey(p);
+      out.add(PostCard(
+        key: ValueKey('my-repost-$recordKey'),
+        post: p,
+        myId: myId,
+        onReposted: () {
+          _loadProfilePosts(reset: true);
+          _loadProfileReposts(reset: true);
+        },
+        onDeleted: () {
+          if (mounted) {
+            setState(() => profileReposts
+                .removeWhere((x) => postRecordKey(x) == recordKey));
+          }
+        },
+        onChanged: () {},
+      ));
+    }
+    if (hasMoreProfileReposts) {
+      out.add(Center(
+        child: TextButton(
+          onPressed: loadingMoreProfileReposts
+              ? null
+              : () => _loadProfileReposts(),
+          child: Text(
+              loadingMoreProfileReposts ? 'Загружаем…' : 'Показать ещё'),
         ),
       ));
     }
@@ -1163,7 +1632,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   children: [
                     const Text(
                       'Новая публикация',
-                      style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
+                      style:
+                          TextStyle(fontSize: 22, fontWeight: FontWeight.w800),
                     ),
                     const SizedBox(height: 14),
                     if (photo != null) ...[

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -141,6 +142,9 @@ class _ChatScreenState extends State<ChatScreen> {
     neoOutboxCount.addListener(_onOutboxChanged);
     _loadStickerState();
     _loadMe();
+    // Список реакций нужен сразу: сообщения могут прийти с реакциями,
+    // для которых сервер отдаёт только id, а картинку надо взять отсюда.
+    _loadReactions();
     _restoreDraft();
     _loadFirst();
     if (widget.circleChat) _loadCircleInfo();
@@ -226,7 +230,8 @@ class _ChatScreenState extends State<ChatScreen> {
     if (value.trim().isEmpty) {
       LocalStore.remove(key);
     } else {
-      LocalStore.write(key, {'text': value, 'ts': DateTime.now().millisecondsSinceEpoch});
+      LocalStore.write(
+          key, {'text': value, 'ts': DateTime.now().millisecondsSinceEpoch});
     }
   }
 
@@ -330,7 +335,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   bool _isZero(Object? v) =>
-      v == null || v == 0 || v.toString().trim() == '0' || v.toString().trim() == '';
+      v == null ||
+      v == 0 ||
+      v.toString().trim() == '0' ||
+      v.toString().trim() == '';
 
   Future<void> _loadMe() async {
     try {
@@ -365,8 +373,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final list = raw.whereType<Map>().map(asMap).toList();
     final nums = list.map((m) => int.tryParse(_idOf(m))).toList();
     if (nums.isNotEmpty && !nums.contains(null)) {
-      list.sort((a, b) =>
-          int.parse(_idOf(a)).compareTo(int.parse(_idOf(b))));
+      list.sort((a, b) => int.parse(_idOf(a)).compareTo(int.parse(_idOf(b))));
       return list;
     }
     // Сервер отдаёт новые сообщения первыми — разворачиваем.
@@ -376,9 +383,29 @@ class _ChatScreenState extends State<ChatScreen> {
   void _sortItems() {
     final nums = items.map((m) => int.tryParse(_idOf(m))).toList();
     if (nums.isNotEmpty && !nums.contains(null)) {
-      items.sort(
-          (a, b) => int.parse(_idOf(a)).compareTo(int.parse(_idOf(b))));
+      items.sort((a, b) => int.parse(_idOf(a)).compareTo(int.parse(_idOf(b))));
     }
+  }
+
+  /// Сравнивает сообщения целиком (текст, реакции, правки, вложения), чтобы
+  /// обновлять список и при неизменном наборе id.
+  bool _sameMessage(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (identical(a, b)) return true;
+    if (_idOf(a) != _idOf(b)) return false;
+    try {
+      return jsonEncode(a) == jsonEncode(b);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _sameMessageList(
+      List<Map<String, dynamic>> a, List<Map<String, dynamic>> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameMessage(a[i], b[i])) return false;
+    }
+    return true;
   }
 
   Future<void> _loadFirst() async {
@@ -446,11 +473,9 @@ class _ChatScreenState extends State<ChatScreen> {
       final hasNew = freshIds.any((id) => !known.contains(id));
       final atBottom = _atBottom;
       if (!loadedOlder) {
-        final changed = list.length != items.length ||
-            (list.isNotEmpty &&
-                items.isNotEmpty &&
-                (_idOf(list.last) != _idOf(items.last) ||
-                    _idOf(list.first) != _idOf(items.first)));
+        // Сравниваем полностью: реакции, правки и текст могли измениться
+        // без изменения количества и крайних id сообщений.
+        final changed = !_sameMessageList(items, list);
         if (changed) {
           // Сообщения, пришедшие в уже открытую переписку, показываем
           // разделителем «Новые сообщения», если пользователь не внизу.
@@ -468,23 +493,33 @@ class _ChatScreenState extends State<ChatScreen> {
           });
         }
       } else if (list.isNotEmpty) {
+        // Догружена история: обновляем известные сообщения по id (реакции,
+        // правки, текст), не теряя старые сообщения вне последней страницы.
         final byId = <String, Map<String, dynamic>>{
           for (final m in items) _idOf(m): m,
         };
+        var changed = false;
         for (final m in list) {
-          byId[_idOf(m)] = m;
-        }
-        final merged = byId.values.toList();
-        setState(() {
-          items = merged;
-          _offline = false;
-          _sortItems();
-          if (!atBottom && fresh.isNotEmpty) {
-            _unseen += fresh.length;
-            _newDividerId ??= _idOf(fresh.first);
-            _showDown = true;
+          final id = _idOf(m);
+          final prev = byId[id];
+          if (prev == null || !_sameMessage(prev, m)) {
+            byId[id] = m;
+            changed = true;
           }
-        });
+        }
+        if (changed) {
+          final merged = byId.values.toList();
+          setState(() {
+            items = merged;
+            _offline = false;
+            _sortItems();
+            if (!atBottom && fresh.isNotEmpty) {
+              _unseen += fresh.length;
+              _newDividerId ??= _idOf(fresh.first);
+              _showDown = true;
+            }
+          });
+        }
       } else if (_offline) {
         setState(() => _offline = false);
       }
@@ -494,7 +529,8 @@ class _ChatScreenState extends State<ChatScreen> {
         if (atBottom) {
           _markRead();
           _toBottom();
-        } else if (_unseen > 0 && neoActiveChatId.value == _circleId.toString()) {
+        } else if (_unseen > 0 &&
+            neoActiveChatId.value == _circleId.toString()) {
           // Чат открыт, но пользователь листает историю — счётчик новых
           // сообщений показывается на кнопке «вниз», а не сбрасывается.
         }
@@ -591,8 +627,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       final raw = await Api.reactions();
       if (mounted) {
-        setState(() => reactions =
-            raw.whereType<Map>().map(asMap).toList());
+        setState(() => reactions = raw.whereType<Map>().map(asMap).toList());
       }
     } catch (_) {
       // Стикеры недоступны — не блокируем чат.
@@ -618,12 +653,17 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickImage() async {
-    if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
+    if (uploading ||
+        sending ||
+        sendingSticker != null ||
+        recording ||
+        sendingVoice) {
       return;
     }
     final remaining = _maxPhotos - pendingImages.length;
     if (remaining <= 0) {
-      snack(context, 'К сообщению можно прикрепить не больше $_maxPhotos фото.');
+      snack(
+          context, 'К сообщению можно прикрепить не больше $_maxPhotos фото.');
       return;
     }
     try {
@@ -685,7 +725,8 @@ class _ChatScreenState extends State<ChatScreen> {
         );
       }
     } catch (e) {
-      if (mounted) snack(context, 'Не удалось загрузить фото: ${cleanError(e)}');
+      if (mounted)
+        snack(context, 'Не удалось загрузить фото: ${cleanError(e)}');
     } finally {
       if (mounted) {
         setState(() {
@@ -708,7 +749,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _chooseVideoSource() async {
-    if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
+    if (uploading ||
+        sending ||
+        sendingSticker != null ||
+        recording ||
+        sendingVoice) {
       return;
     }
     if (pendingVideo != null) {
@@ -756,7 +801,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _pickVideo({bool fromCamera = false}) async {
-    if (uploading || sending || sendingSticker != null || recording || sendingVoice) {
+    if (uploading ||
+        sending ||
+        sendingSticker != null ||
+        recording ||
+        sendingVoice) {
       return;
     }
     try {
@@ -1028,7 +1077,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _send() async {
-    if (sending || uploading || sendingSticker != null || recording || sendingVoice) {
+    if (sending ||
+        uploading ||
+        sendingSticker != null ||
+        recording ||
+        sendingVoice) {
       return;
     }
     final typed = input.text.trim();
@@ -1044,9 +1097,8 @@ class _ChatScreenState extends State<ChatScreen> {
         body = typed.isEmpty ? link : '$typed\n$link';
       }
     }
-    final attachments = pendingImages
-        .map((img) => Map<String, Object?>.from(img))
-        .toList();
+    final attachments =
+        pendingImages.map((img) => Map<String, Object?>.from(img)).toList();
     if (body.isEmpty && attachments.isEmpty) return;
     final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
     setState(() => sending = true);
@@ -1111,9 +1163,8 @@ class _ChatScreenState extends State<ChatScreen> {
       if (id != null && id > 0) {
         await rememberSticker(StickerRef.site(id));
         if (mounted) {
-          _recentSiteIds = [id, ..._recentSiteIds.where((x) => x != id)]
-              .take(24)
-              .toList();
+          _recentSiteIds =
+              [id, ..._recentSiteIds.where((x) => x != id)].take(24).toList();
         }
       }
       if (mounted) setState(() => showStickers = false);
@@ -1129,7 +1180,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _openVkStickers() async {
-    if (sending || uploading || sendingSticker != null || recording || sendingVoice) {
+    if (sending ||
+        uploading ||
+        sendingSticker != null ||
+        recording ||
+        sendingVoice) {
       return;
     }
     FocusScope.of(context).unfocus();
@@ -1173,15 +1228,18 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       final body = withCaption ? input.text.trim() : '';
       final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
-      await _dispatch(body, [
-        {
-          'type': 'img',
-          'url': url,
-          'h': data['h'],
-          'w': data['w'],
-          'vk_sticker_id': '$id',
-        },
-      ], replyTo: replyTarget);
+      await _dispatch(
+          body,
+          [
+            {
+              'type': 'img',
+              'url': url,
+              'h': data['h'],
+              'w': data['w'],
+              'vk_sticker_id': '$id',
+            },
+          ],
+          replyTo: replyTarget);
       await rememberSticker(StickerRef.vk(id));
       await rememberVkStickerUrl(url, id);
       if (!mounted) return;
@@ -1545,6 +1603,12 @@ class _ChatScreenState extends State<ChatScreen> {
     return '';
   }
 
+  int _reactionCount(dynamic raw) {
+    if (raw is num) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim()) ?? 0;
+    return 0;
+  }
+
   List<Map<String, dynamic>> _reactionsOn(Map<String, dynamic> m) {
     final raw = m['reactions'];
     if (raw is! List) return [];
@@ -1555,6 +1619,10 @@ class _ChatScreenState extends State<ChatScreen> {
       final url = text(r, ['url']);
       final resolved = url.isNotEmpty ? url : _reactionUrlById(rid);
       if (resolved.isEmpty && rid.isEmpty) continue;
+      // Как и сайт, не показываем реакции с нулевым счётчиком: сервер
+      // может ненадолго оставлять их в списке после снятия.
+      final count = _reactionCount(r['count']);
+      if (r['count'] != null && count <= 0) continue;
       out.add({
         'id': rid,
         'url': resolved,
@@ -1574,6 +1642,13 @@ class _ChatScreenState extends State<ChatScreen> {
     await _loadReactions();
     if (!mounted) return;
     final hasMine = _hasMyReaction(m);
+    var mineId = '';
+    for (final r in _reactionsOn(m)) {
+      if (truthy(r['my'])) {
+        mineId = text(r, ['id']);
+        break;
+      }
+    }
     final selected = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: panel,
@@ -1600,6 +1675,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   children: reactions.map((r) {
                     final rid = text(r, ['id', 'reaction_id']);
                     final url = text(r, ['url']);
+                    final chosen = mineId.isNotEmpty && mineId == rid;
                     return InkWell(
                       onTap: () => Navigator.pop(ctx, rid),
                       borderRadius: BorderRadius.circular(10),
@@ -1608,8 +1684,14 @@ class _ChatScreenState extends State<ChatScreen> {
                         height: 54,
                         padding: const EdgeInsets.all(5),
                         decoration: BoxDecoration(
-                          color: soft,
+                          color: chosen ? const Color(0xFF243B66) : soft,
                           borderRadius: BorderRadius.circular(12),
+                          border: chosen
+                              ? Border.all(
+                                  color: const Color(0xFF77A5FF),
+                                  width: 1.4,
+                                )
+                              : null,
                         ),
                         child: ReactionImage(
                           url,
@@ -1635,33 +1717,43 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
     if (selected == null || !mounted) return;
-    try {
-      if (selected == '__clear__') {
-        await Api.clearReaction(id);
-      } else {
-        await Api.sendReaction(id, selected);
+    await _applyReaction(m, selected == '__clear__' ? '' : selected);
+  }
+
+  /// Ставит/меняет/снимает реакцию так же, как сайт: сначала снимает
+  /// прежнюю свою реакцию, затем отправляет выбранную. Сервер принимает
+  /// тело только в JSON, это делает [Api.sendReaction].
+  Future<void> _applyReaction(Map<String, dynamic> m, String reactionId) async {
+    final id = _idOf(m);
+    if (id.isEmpty) return;
+    var current = '';
+    for (final r in _reactionsOn(m)) {
+      if (truthy(r['my'])) {
+        current = text(r, ['id']);
+        break;
       }
+    }
+    final hasMine = current.isNotEmpty;
+    final clearOnly = reactionId.isEmpty || (hasMine && current == reactionId);
+    try {
+      if (hasMine) await Api.clearReaction(id);
+      if (!clearOnly) await Api.sendReaction(id, reactionId);
       await _refresh(silent: true);
     } catch (e) {
-      if (mounted) snack(context, cleanError(e));
+      if (mounted) {
+        // Частично применённое состояние (например, старая реакция уже
+        // снята) синхронизируем с сервером.
+        await _refresh(silent: true);
+        if (mounted) snack(context, cleanError(e));
+      }
     }
   }
 
-  Future<void> _toggleBadgeReaction(Map<String, dynamic> m, Map reaction) async {
-    final id = _idOf(m);
-    if (id.isEmpty) return;
+  Future<void> _toggleBadgeReaction(
+      Map<String, dynamic> m, Map reaction) async {
     final rid = text(reaction, ['id']);
     if (rid.isEmpty) return;
-    try {
-      if (truthy(reaction['my'])) {
-        await Api.clearReaction(id);
-      } else {
-        await Api.sendReaction(id, rid);
-      }
-      await _refresh(silent: true);
-    } catch (e) {
-      if (mounted) snack(context, cleanError(e));
-    }
+    await _applyReaction(m, truthy(reaction['my']) ? '' : rid);
   }
 
   // ---------- интерфейс ----------
@@ -1762,7 +1854,8 @@ class _ChatScreenState extends State<ChatScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(error!, textAlign: TextAlign.center,
+              Text(error!,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(color: muted)),
               const SizedBox(height: 10),
               OutlinedButton(
@@ -1818,6 +1911,14 @@ class _ChatScreenState extends State<ChatScreen> {
             final t = parseTime(m['created_at']);
             final prev =
                 pos > 0 ? parseTime(items[pos - 1]['created_at']) : null;
+            final previous = pos > 0 ? items[pos - 1] : null;
+            final next = pos + 1 < items.length ? items[pos + 1] : null;
+            final firstInGroup = previous == null ||
+                (dividerPos >= 0 && dividerPos == pos) ||
+                !_canGroupMessages(previous, m);
+            final lastInGroup = next == null ||
+                (dividerPos >= 0 && dividerPos == pos + 1) ||
+                !_canGroupMessages(m, next);
             final mid = _idOf(m);
             return KeyedSubtree(
               key: mid.isEmpty ? null : _messageKey(mid),
@@ -1825,7 +1926,12 @@ class _ChatScreenState extends State<ChatScreen> {
                 children: [
                   if (t != null && (prev == null || !sameDay(t, prev)))
                     _dayChip(t),
-                  _bubble(m, t),
+                  _bubble(
+                    m,
+                    t,
+                    firstInGroup: firstInGroup,
+                    lastInGroup: lastInGroup,
+                  ),
                 ],
               ),
             );
@@ -2126,15 +2232,23 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _dayChip(DateTime d) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
           decoration: BoxDecoration(
-            color: panel,
-            borderRadius: BorderRadius.circular(12),
+            color: Colors.white.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
           ),
-          child: Text(dayLabel(d),
-              style: const TextStyle(color: muted, fontSize: 11)),
+          child: Text(
+            dayLabel(d),
+            style: const TextStyle(
+              color: Colors.white54,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.2,
+            ),
+          ),
         ),
       );
 
@@ -2176,16 +2290,49 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _bubble(Map<String, dynamic> m, DateTime? when) {
+  bool _sameSender(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (_isMine(a) != _isMine(b)) return false;
+    final an = _authorNick(a);
+    final bn = _authorNick(b);
+    if (an != bn) return false;
+    return _author(a) == _author(b);
+  }
+
+  bool _canGroupMessages(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (truthy(a['system']) || truthy(b['system'])) return false;
+    if (!_sameSender(a, b)) return false;
+    final at = parseTime(a['created_at']);
+    final bt = parseTime(b['created_at']);
+    if (at == null || bt == null) return false;
+    return bt.difference(at).abs() <= const Duration(minutes: 5);
+  }
+
+  Widget _bubble(
+    Map<String, dynamic> m,
+    DateTime? when, {
+    bool firstInGroup = true,
+    bool lastInGroup = true,
+  }) {
     final message = text(m, ['message', 'text']);
     if (truthy(m['system'])) {
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
         child: Center(
-          child: Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: muted, fontSize: 11),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.055),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: Colors.white54,
+                fontSize: 11.5,
+                height: 1.35,
+              ),
+            ),
           ),
         ),
       );
@@ -2203,8 +2350,11 @@ class _ChatScreenState extends State<ChatScreen> {
     final shownMessage = videoLinks.isEmpty && audioLinks.isEmpty
         ? message
         : stripLinks(message, [...videoLinks, ...audioLinks]);
-    final fg = mine ? Colors.black : Colors.white;
-    final subtle = mine ? Colors.black54 : Colors.white38;
+    final fg = mine ? Colors.white : const Color(0xFFF2F3F7);
+    final subtle = mine ? Colors.white70 : Colors.white38;
+    final peerAvatar = avatarUrl(m);
+    final hasAuthor =
+        author.isNotEmpty || nick.isNotEmpty || peerAvatar != null;
 
     // Стикер без подписи и цитаты показываем как стикер: без пузыря,
     // на прозрачном фоне, крупно.
@@ -2221,7 +2371,7 @@ class _ChatScreenState extends State<ChatScreen> {
               mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (!mine && (author.isNotEmpty || nick.isNotEmpty))
+            if (!mine && firstInGroup && (author.isNotEmpty || nick.isNotEmpty))
               GestureDetector(
                 onTap: () => _openAuthorProfile(m),
                 child: Padding(
@@ -2231,7 +2381,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         ? (nick.isEmpty ? author : '$author · @$nick')
                         : '@$nick',
                     style: const TextStyle(
-                      color: Colors.lightBlueAccent,
+                      color: Color(0xFF9DC0FF),
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                     ),
@@ -2264,9 +2414,7 @@ class _ChatScreenState extends State<ChatScreen> {
           ],
         ),
       );
-      final peerAvatar = avatarUrl(m);
-      final showAvatar = !mine &&
-          (author.isNotEmpty || nick.isNotEmpty || peerAvatar != null);
+      final showAvatar = !mine && lastInGroup && hasAuthor;
       Widget row;
       if (showAvatar) {
         row = Row(
@@ -2288,43 +2436,90 @@ class _ChatScreenState extends State<ChatScreen> {
       } else {
         row = Align(
           alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-          child: content,
+          child: Padding(
+            padding: EdgeInsets.only(left: !mine && hasAuthor ? 40 : 0),
+            child: content,
+          ),
         );
       }
-      return Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
+      return Padding(
+        padding: EdgeInsets.only(bottom: lastInGroup ? 10 : 3),
+        child: row,
+      );
     }
 
+    final radius = BorderRadius.only(
+      topLeft: Radius.circular(mine ? 20 : (firstInGroup ? 20 : 8)),
+      topRight: Radius.circular(mine ? (firstInGroup ? 20 : 8) : 20),
+      bottomLeft: Radius.circular(mine ? 20 : (lastInGroup ? 8 : 20)),
+      bottomRight: Radius.circular(mine ? (lastInGroup ? 8 : 20) : 20),
+    );
+    final bubbleColor =
+        Color.alphaBlend(Colors.white.withValues(alpha: 0.075), panel);
     final bubble = GestureDetector(
       onLongPress: () => _showMessageMenu(m),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
         constraints: BoxConstraints(
-          maxWidth: MediaQuery.of(context).size.width * (mine ? 0.82 : 0.72),
+          maxWidth: MediaQuery.of(context).size.width * (mine ? 0.80 : 0.74),
         ),
         decoration: BoxDecoration(
-          color: mine ? Colors.white : panel,
-          borderRadius: BorderRadius.circular(16),
-          border: _searchMode && _searchHitId == _idOf(m)
-              ? Border.all(color: const Color(0xFF7FB2FF), width: 1.6)
+          gradient: mine
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF4F7BFF), Color(0xFF6A54F5)],
+                )
               : null,
+          color: mine ? null : bubbleColor,
+          borderRadius: radius,
+          border: _searchMode && _searchHitId == _idOf(m)
+              ? Border.all(color: const Color(0xFF9BC1FF), width: 1.8)
+              : Border.all(
+                  color: mine
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.07),
+                ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: mine ? 0.28 : 0.18),
+              blurRadius: 14,
+              offset: const Offset(0, 5),
+            ),
+          ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (!mine && (author.isNotEmpty || nick.isNotEmpty))
+            if (!mine && firstInGroup && (author.isNotEmpty || nick.isNotEmpty))
               GestureDetector(
                 onTap: () => _openAuthorProfile(m),
                 child: Padding(
-                  padding: const EdgeInsets.only(bottom: 3),
-                  child: Text(
-                    author.isNotEmpty
-                        ? (nick.isEmpty ? author : '$author · @$nick')
-                        : '@$nick',
-                    style: const TextStyle(
-                      color: Colors.lightBlueAccent,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        if (author.isNotEmpty)
+                          TextSpan(
+                            text: author,
+                            style: const TextStyle(
+                              color: Color(0xFFF2F3F7),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.1,
+                            ),
+                          ),
+                        if (nick.isNotEmpty)
+                          TextSpan(
+                            text: author.isNotEmpty ? '  @$nick' : '@$nick',
+                            style: const TextStyle(
+                              color: Color(0xFF91B4F5),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -2347,14 +2542,15 @@ class _ChatScreenState extends State<ChatScreen> {
                   shownMessage,
                   style: TextStyle(
                     color: fg,
-                    height: 1.35,
+                    height: 1.38,
+                    letterSpacing: 0.05,
                     fontSize: AppSettings.chatFontSize.value,
                   ),
                 ),
               ),
             ...videoLinks.map(
               (link) => Padding(
-                padding: const EdgeInsets.only(top: 6, bottom: 2),
+                padding: const EdgeInsets.only(top: 7, bottom: 2),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 230),
                   child: VideoView(url: link, compact: true),
@@ -2368,28 +2564,38 @@ class _ChatScreenState extends State<ChatScreen> {
                 voice: link.contains('#voice'),
               ),
             ),
-            if (reactionsOn.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Wrap(
-                  spacing: 5,
-                  runSpacing: 4,
-                  children: reactionsOn
-                      .map((r) => _reactionBadge(m, r, mine))
-                      .toList(),
-                ),
-              ),
             if (when != null || truthy(m['edited']))
               Align(
                 alignment: Alignment.centerRight,
                 child: Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: Text(
-                    [
-                      if (when != null) hhmm(when),
-                      if (truthy(m['edited'])) 'изменено',
-                    ].join(' · '),
-                    style: TextStyle(color: subtle, fontSize: 10),
+                  padding: const EdgeInsets.only(top: 5),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (truthy(m['edited']))
+                        Text(
+                          'изменено · ',
+                          style: TextStyle(color: subtle, fontSize: 10),
+                        ),
+                      if (when != null)
+                        Text(
+                          hhmm(when),
+                          style: TextStyle(
+                            color: subtle,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      if (mine)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 3),
+                          child: Icon(
+                            Icons.done_all_rounded,
+                            size: 14,
+                            color: subtle,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -2398,34 +2604,58 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
     );
 
-    final peerAvatar = avatarUrl(m);
-    final showAvatar =
-        !mine && (author.isNotEmpty || nick.isNotEmpty || peerAvatar != null);
+    final messageColumn = Column(
+      crossAxisAlignment:
+          mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        bubble,
+        if (reactionsOn.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Wrap(
+              spacing: 5,
+              runSpacing: 4,
+              children: reactionsOn
+                  .map((r) => _reactionBadge(m, r, mine))
+                  .toList(),
+            ),
+          ),
+      ],
+    );
+
+    final showAvatar = !mine && lastInGroup && hasAuthor;
     Widget row;
-    if (showAvatar) {
+    if (!mine) {
       row = Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          GestureDetector(
-            onTap: () => _openAuthorProfile(m),
-            child: avatar(
-              author.isNotEmpty ? author : nick,
-              radius: 16,
-              fontSize: 13,
-              url: peerAvatar,
+          if (showAvatar) ...[
+            GestureDetector(
+              onTap: () => _openAuthorProfile(m),
+              child: avatar(
+                author.isNotEmpty ? author : nick,
+                radius: 16,
+                fontSize: 13,
+                url: peerAvatar,
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(child: bubble),
+            const SizedBox(width: 8),
+          ] else if (hasAuthor)
+            const SizedBox(width: 40),
+          Flexible(child: messageColumn),
         ],
       );
     } else {
       row = Align(
-        alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
-        child: bubble,
+        alignment: Alignment.centerRight,
+        child: messageColumn,
       );
     }
-    return Padding(padding: const EdgeInsets.only(bottom: 8), child: row);
+    return Padding(
+      padding: EdgeInsets.only(bottom: lastInGroup ? 12 : 3),
+      child: row,
+    );
   }
 
   Widget _reactionBadge(
@@ -2433,17 +2663,28 @@ class _ChatScreenState extends State<ChatScreen> {
     final url = text(reaction, ['url']);
     final count = int.tryParse(text(reaction, ['count'])) ?? 1;
     final my = truthy(reaction['my']);
-    final bg = mine
-        ? (my ? Colors.black26 : Colors.black12)
-        : (my ? Colors.white24 : Colors.white10);
-    return InkWell(
+    final bg = my
+        ? (mine
+            ? Colors.white.withValues(alpha: 0.24)
+            : const Color(0xFF27477F))
+        : (mine
+            ? Colors.black.withValues(alpha: 0.16)
+            : Colors.white.withValues(alpha: 0.07));
+    return GestureDetector(
       onTap: () => _toggleBadgeReaction(m, reaction),
-      borderRadius: BorderRadius.circular(12),
+      behavior: HitTestBehavior.opaque,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: my
+                ? (mine
+                    ? Colors.white.withValues(alpha: 0.34)
+                    : const Color(0xFF6F9BFF).withValues(alpha: 0.6))
+                : Colors.white.withValues(alpha: 0.07),
+          ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -2456,7 +2697,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 fallback: Icon(
                   Icons.emoji_emotions_outlined,
                   size: 16,
-                  color: mine ? Colors.black54 : muted,
+                  color: mine ? Colors.white70 : muted,
                 ),
               ),
             if (count > 1)
@@ -2466,7 +2707,10 @@ class _ChatScreenState extends State<ChatScreen> {
                   '$count',
                   style: TextStyle(
                     fontSize: 10,
-                    color: mine ? Colors.black54 : muted,
+                    fontWeight: my ? FontWeight.w700 : FontWeight.w500,
+                    color: mine
+                        ? Colors.white
+                        : (my ? Colors.white : Colors.white60),
                   ),
                 ),
               ),
@@ -2496,38 +2740,62 @@ class _ChatScreenState extends State<ChatScreen> {
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: Container(
-        margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.only(left: 8),
+        margin: const EdgeInsets.only(bottom: 7),
         decoration: BoxDecoration(
-          border: Border(
-            left: BorderSide(color: mine ? Colors.black45 : muted, width: 2),
+          color: mine
+              ? Colors.white.withValues(alpha: 0.14)
+              : Colors.white.withValues(alpha: 0.055),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: mine ? 0.10 : 0.06),
+            width: 0.8,
           ),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (who.isNotEmpty || nick.isNotEmpty)
-              GestureDetector(
-                onTap: () => _openAuthorProfile(r),
-                child: Text(
-                  nick.isEmpty ? who : '@$nick',
-                  style: TextStyle(
-                    color: mine ? Colors.black87 : Colors.lightBlueAccent,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
+        clipBehavior: Clip.antiAlias,
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                width: 3,
+                color: mine ? Colors.white70 : const Color(0xFF78A6FF),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (who.isNotEmpty || nick.isNotEmpty)
+                        GestureDetector(
+                          onTap: () => _openAuthorProfile(r),
+                          child: Text(
+                            nick.isEmpty ? who : '@$nick',
+                            style: TextStyle(
+                              color:
+                                  mine ? Colors.white : const Color(0xFFA9C8FF),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      Text(
+                        preview.isEmpty ? 'Сообщение' : preview,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: mine ? Colors.white70 : Colors.white54,
+                          fontSize: 12,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-            Text(
-              preview.isEmpty ? 'Сообщение' : preview,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: mine ? Colors.black54 : Colors.white60,
-                fontSize: 12,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2631,7 +2899,7 @@ class _ChatScreenState extends State<ChatScreen> {
           height: 112,
           fallback: Icon(
             Icons.emoji_emotions_outlined,
-            color: mine ? Colors.black54 : muted,
+            color: mine ? Colors.white70 : muted,
             size: 36,
           ),
         ),
@@ -2667,9 +2935,8 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
-    final isAudio = type == 'audio' ||
-        type == 'voice' ||
-        (url != null && isAudioLink(url));
+    final isAudio =
+        type == 'audio' || type == 'voice' || (url != null && isAudioLink(url));
     if (isAudio) {
       final audioUrl = url ?? text(a, ['url', 'link', 'text']);
       if (audioUrl.isNotEmpty) {
@@ -2678,9 +2945,8 @@ class _ChatScreenState extends State<ChatScreen> {
         final seconds = rawDuration is num
             ? rawDuration.toInt()
             : int.tryParse('${rawDuration ?? ''}') ?? 0;
-        final voice = truthy(a['voice']) ||
-            truthy(data['voice']) ||
-            type == 'voice';
+        final voice =
+            truthy(a['voice']) || truthy(data['voice']) || type == 'voice';
         return AudioMessagePlayer(
           url: audioUrl,
           mine: mine,
@@ -2705,7 +2971,7 @@ class _ChatScreenState extends State<ChatScreen> {
         child: GestureDetector(
           onTap: () => ImageViewer.open(context, url),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
             child: Image.network(
               url,
               width: 230,
@@ -2740,14 +3006,16 @@ class _ChatScreenState extends State<ChatScreen> {
             Icon(
               Icons.attach_file_rounded,
               size: 17,
-              color: mine ? Colors.black54 : muted,
+              color: mine ? Colors.white70 : muted,
             ),
             const SizedBox(width: 5),
             Text(
-              target.isEmpty ? label : '$label · нажмите, чтобы скопировать ссылку',
+              target.isEmpty
+                  ? label
+                  : '$label · нажмите, чтобы скопировать ссылку',
               style: TextStyle(
                 fontSize: 12,
-                color: mine ? Colors.black54 : muted,
+                color: mine ? Colors.white70 : muted,
               ),
             ),
           ],
@@ -2793,16 +3061,22 @@ class _ChatScreenState extends State<ChatScreen> {
     final nick = text(user, ['nickname'], text(data, ['nickname']));
     final thumb = isPost && data.isNotEmpty ? postThumb(data) : null;
     final slug = _forwardedSlug(a, data, type);
-    final fg = mine ? Colors.black87 : Colors.white;
-    final subtleColor = mine ? Colors.black54 : muted;
-    final accent =
-        mine ? Colors.black54 : Colors.lightBlueAccent;
+    final fg = Colors.white;
+    final subtleColor = mine ? Colors.white70 : muted;
+    final accent = mine ? Colors.white : Colors.lightBlueAccent;
 
     return Padding(
       padding: const EdgeInsets.only(top: 6, bottom: 2),
       child: Material(
-        color: mine ? Colors.black12 : Colors.white10,
-        borderRadius: BorderRadius.circular(12),
+        color: mine
+            ? Colors.white.withValues(alpha: 0.13)
+            : Colors.white.withValues(alpha: 0.055),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: Colors.white.withValues(alpha: mine ? 0.12 : 0.06),
+          ),
+        ),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _openForwarded(data, type, slug),
@@ -2871,13 +3145,19 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
-                  child: Text(
-                    isPost ? 'Открыть публикацию' : 'Открыть секрет',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: accent,
-                    ),
+                  child: Row(
+                    children: [
+                      Text(
+                        isPost ? 'Открыть публикацию' : 'Открыть секрет',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: accent,
+                        ),
+                      ),
+                      Icon(Icons.arrow_forward_rounded,
+                          size: 12, color: accent),
+                    ],
                   ),
                 ),
               ],
@@ -2888,10 +3168,8 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  void _openForwarded(
-      Map<String, dynamic> data, String type, String slug) {
-    final initial =
-        data.isEmpty ? null : Map<String, dynamic>.from(data);
+  void _openForwarded(Map<String, dynamic> data, String type, String slug) {
+    final initial = data.isEmpty ? null : Map<String, dynamic>.from(data);
     if (slug.isEmpty && initial == null) {
       snack(context, 'Не удалось открыть вложение.');
       return;
@@ -3078,9 +3356,10 @@ class _ChatScreenState extends State<ChatScreen> {
                 children: [
                   IconButton(
                     tooltip: 'Прикрепить',
-                    onPressed: uploading || sending || busySticker || sendingVoice
-                        ? null
-                        : _openAttachSheet,
+                    onPressed:
+                        uploading || sending || busySticker || sendingVoice
+                            ? null
+                            : _openAttachSheet,
                     icon: uploading
                         ? const SizedBox(
                             width: 18,
@@ -3135,14 +3414,14 @@ class _ChatScreenState extends State<ChatScreen> {
                         );
                       }
                       return IconButton(
-                        onPressed: uploading || sending || busySticker
-                            ? null
-                            : _send,
+                        onPressed:
+                            uploading || sending || busySticker ? null : _send,
                         icon: sending || busySticker
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
                               )
                             : const Icon(Icons.send_rounded),
                       );
@@ -3173,7 +3452,8 @@ class _ChatScreenState extends State<ChatScreen> {
       ),
       child: Row(
         children: [
-          const Icon(Icons.fiber_manual_record, color: Colors.redAccent, size: 14),
+          const Icon(Icons.fiber_manual_record,
+              color: Colors.redAccent, size: 14),
           const SizedBox(width: 8),
           Text(
             _recordLabel(_recordDuration),
@@ -3529,9 +3809,8 @@ class _ChatScreenState extends State<ChatScreen> {
           final url = text(r, ['url']);
           final busy = sendingSticker == 'site:$id';
           return InkWell(
-            onTap: busy || sendingSticker != null
-                ? null
-                : () => _sendSticker(r),
+            onTap:
+                busy || sendingSticker != null ? null : () => _sendSticker(r),
             borderRadius: BorderRadius.circular(12),
             child: Container(
               width: 60,
@@ -3562,5 +3841,3 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 }
-
-

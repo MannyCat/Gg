@@ -10,6 +10,7 @@ Future<void> showCommentsSheet(
   bool secret = false,
   String? myId,
   VoidCallback? onChanged,
+  String? focusCommentId,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -20,6 +21,7 @@ Future<void> showCommentsSheet(
       secret: secret,
       myId: myId,
       onChanged: onChanged,
+      focusCommentId: focusCommentId,
     ),
   );
 }
@@ -31,12 +33,14 @@ class CommentsSheet extends StatefulWidget {
     this.secret = false,
     this.myId,
     this.onChanged,
+    this.focusCommentId,
   });
 
   final String targetId;
   final bool secret;
   final String? myId;
   final VoidCallback? onChanged;
+  final String? focusCommentId;
 
   @override
   State<CommentsSheet> createState() => _CommentsSheetState();
@@ -44,6 +48,8 @@ class CommentsSheet extends StatefulWidget {
 
 class _CommentsSheetState extends State<CommentsSheet> {
   final input = TextEditingController();
+  final ScrollController _scroll = ScrollController();
+  final Map<String, GlobalKey> _commentKeys = {};
   List<Map<String, dynamic>> rows = [];
   final Map<String, List<Map<String, dynamic>>> extraReplies = {};
   final Set<String> loadingReplies = {};
@@ -53,6 +59,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
   bool noMore = false;
   String? error;
   Map<String, dynamic>? replyTo;
+  String? _highlightId;
 
   @override
   void initState() {
@@ -63,6 +70,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
   @override
   void dispose() {
     input.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -105,11 +113,31 @@ class _CommentsSheetState extends State<CommentsSheet> {
         extraReplies.clear();
         noMore = data.isEmpty;
       });
+      _focusComment();
     } catch (e) {
       if (mounted) setState(() => error = cleanError(e));
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  void _focusComment() {
+    final target = widget.focusCommentId;
+    if (target == null || target.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      final ctx = _commentKeys[target]?.currentContext;
+      if (ctx == null) return;
+      setState(() => _highlightId = target);
+      await Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+        alignment: 0.35,
+      );
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (mounted) setState(() => _highlightId = null);
+    });
   }
 
   Future<void> _loadMoreTop() async {
@@ -277,7 +305,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
   Future<void> _edit(Map<String, dynamic> c) async {
     final id = _idOf(c);
     if (id.isEmpty || widget.secret) return;
-    final controller = TextEditingController(text: text(c, ['comment', 'text']));
+    final controller =
+        TextEditingController(text: text(c, ['comment', 'text']));
     final value = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -363,8 +392,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
         ),
       );
 
-  Future<void> _openActions(Map<String, dynamic> c,
-      {String? parentId}) async {
+  Future<void> _openActions(Map<String, dynamic> c, {String? parentId}) async {
     final own = truthy(c['my']) ||
         (widget.myId != null &&
             text(c, ['user_id']).isNotEmpty &&
@@ -452,7 +480,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
                   const Expanded(
                     child: Text(
                       'Комментарии',
-                      style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
+                      style:
+                          TextStyle(fontSize: 21, fontWeight: FontWeight.w800),
                     ),
                   ),
                   IconButton(
@@ -539,7 +568,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(error!, textAlign: TextAlign.center,
+              Text(error!,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(color: muted)),
               const SizedBox(height: 10),
               OutlinedButton(onPressed: _load, child: const Text('Повторить')),
@@ -554,6 +584,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
       );
     }
     return ListView(
+      controller: _scroll,
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
       children: [
         ...rows.map(_commentBlock),
@@ -591,7 +622,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
                   ...replies.map((r) => _commentTile(r, parentId: pid)),
                   if (total > shown)
                     TextButton(
-                      onPressed: loadingMoreReplies ? null : () => _loadReplies(c),
+                      onPressed:
+                          loadingMoreReplies ? null : () => _loadReplies(c),
                       style: TextButton.styleFrom(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         minimumSize: const Size(0, 32),
@@ -620,12 +652,18 @@ class _CommentsSheetState extends State<CommentsSheet> {
     final liked = truthy(c['liked']);
     final likes = int.tryParse(text(c, ['likes'])) ?? 0;
     final nested = parentId != null;
-    return Container(
+    final highlighted = id.isNotEmpty && _highlightId == id;
+    final tile = Container(
       margin: EdgeInsets.only(bottom: nested ? 6 : 8),
       padding: EdgeInsets.all(nested ? 10 : 12),
       decoration: BoxDecoration(
-        color: nested ? soft : const Color(0xFF1A1A1A),
+        color: highlighted
+            ? const Color(0xFF243B66)
+            : (nested ? soft : const Color(0xFF1A1A1A)),
         borderRadius: BorderRadius.circular(nested ? 12 : 16),
+        border: highlighted
+            ? Border.all(color: const Color(0xFF6E9CFF), width: 1)
+            : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -653,7 +691,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
                     if (when.isNotEmpty || edited)
                       Text(
                         edited ? '$when · изменён' : when,
-                        style: const TextStyle(color: Colors.white38, fontSize: 10),
+                        style: const TextStyle(
+                            color: Colors.white38, fontSize: 10),
                       ),
                   ],
                 ),
@@ -680,7 +719,8 @@ class _CommentsSheetState extends State<CommentsSheet> {
                 onTap: () => _toggleLike(c),
                 borderRadius: BorderRadius.circular(14),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -716,12 +756,16 @@ class _CommentsSheetState extends State<CommentsSheet> {
                 ),
               ),
               const Spacer(),
-              if (id.isEmpty)
-                const Text('…', style: TextStyle(color: muted)),
+              if (id.isEmpty) const Text('…', style: TextStyle(color: muted)),
             ],
           ),
         ],
       ),
+    );
+    if (id.isEmpty) return tile;
+    return KeyedSubtree(
+      key: _commentKeys.putIfAbsent(id, () => GlobalKey()),
+      child: tile,
     );
   }
 }

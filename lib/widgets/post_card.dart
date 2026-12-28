@@ -18,6 +18,7 @@ class PostCard extends StatefulWidget {
     required this.onDeleted,
     this.detail = false,
     this.onChanged,
+    this.onReposted,
   });
 
   final Map<String, dynamic> post;
@@ -29,6 +30,10 @@ class PostCard extends StatefulWidget {
 
   /// Вызывается после изменения закладки/лайка/репоста/редактирования.
   final VoidCallback? onChanged;
+
+  /// Вызывается после успешного репоста: лента может перезагрузиться,
+  /// чтобы новая запись сразу появилась в ней.
+  final VoidCallback? onReposted;
 
   @override
   State<PostCard> createState() => _PostCardState();
@@ -66,15 +71,37 @@ class _PostCardState extends State<PostCard> {
   Object? get authorId =>
       pick(author, ['id', 'user_id']) ?? pick(post, ['user_id', 'id_user']);
 
-  bool get own {
-    final myId = widget.myId;
-    if (myId == null) return false;
-    if (authorId != null && authorId.toString() == myId) return true;
-    final repostId = pick(repostAuthor, ['id', 'user_id']);
-    return isRepost && repostId != null && repostId.toString() == myId;
-  }
+  String get _myId => widget.myId ?? '';
+  bool get hasMyId => _myId.isNotEmpty;
 
-  bool get canDelete => truthy(post['canDelete']) || own;
+  Object? get repostAuthorId => pick(repostAuthor, ['id', 'user_id']);
+
+  /// Автор оригинала (для репоста — `user`, для обычной записи — он же).
+  bool get isOriginalOwner =>
+      hasMyId && authorId != null && authorId.toString() == _myId;
+
+  /// Автор репоста (только для записей с `repost == 1`).
+  bool get isRepostOwner =>
+      isRepost && hasMyId && repostAuthorId != null &&
+      repostAuthorId.toString() == _myId;
+
+  /// Удалить репост может только его автор (на сайте — `repostDelete`).
+  bool get canDeleteRepost =>
+      isRepost && (isRepostOwner || truthy(post['canDelete']));
+
+  /// Удалить оригинал может его автор (или если сервер разрешил canDelete).
+  bool get canDeleteOriginal =>
+      !isRepost && (isOriginalOwner || truthy(post['canDelete']));
+
+  /// Редактировать можно только оригинал и только его автору.
+  bool get canEdit =>
+      !isRepost && (isOriginalOwner || truthy(post['canEdit']));
+
+  /// Жаловаться на репост может любой, кроме автора репоста; на обычную
+  /// запись — если это не своя запись и сервер не дал прав на удаление.
+  bool get canComplain => isRepost
+      ? !isRepostOwner
+      : !isOriginalOwner && !truthy(post['canDelete']);
 
   @override
   void initState() {
@@ -85,20 +112,21 @@ class _PostCardState extends State<PostCard> {
   @override
   void didUpdateWidget(covariant PostCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (postId(oldWidget.post) != postId(widget.post) ||
-        oldWidget.post != widget.post) {
-      if (postId(oldWidget.post) != postId(widget.post)) {
-        _adopt(widget.post);
-      } else {
-        final newLiked = truthy(pick(widget.post, ['liked', 'is_liked']));
-        final newFavorite = truthy(
-            pick(widget.post, ['favorite', 'is_favorite', 'bookmarked']));
-        post = Map<String, dynamic>.from(widget.post);
-        liked = newLiked;
-        favorite = newFavorite;
-        likes = likesCount(post);
-        comments = commentsCount(post);
-      }
+    final recordChanged =
+        postRecordKey(oldWidget.post) != postRecordKey(widget.post);
+    if (recordChanged) {
+      _adopt(widget.post);
+    } else if (!identical(oldWidget.post, widget.post) ||
+        oldWidget.myId != widget.myId) {
+      final newLiked = truthy(
+          pick(widget.post, ['liked', 'is_liked', 'my_like']));
+      final newFavorite = truthy(pick(widget.post,
+          ['favorite', 'is_favorite', 'bookmarked', 'is_booked']));
+      post = Map<String, dynamic>.from(widget.post);
+      liked = newLiked;
+      favorite = newFavorite;
+      likes = likesCount(post);
+      comments = commentsCount(post);
     }
   }
 
@@ -201,6 +229,7 @@ class _PostCardState extends State<PostCard> {
       if (mounted) {
         snack(context, 'Репост опубликован.');
         widget.onChanged?.call();
+        widget.onReposted?.call();
       }
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
@@ -276,9 +305,8 @@ class _PostCardState extends State<PostCard> {
     setState(() => busyOther = true);
     try {
       // Для репоста сайт удаляет запись по repost_id.
-      final target = isRepost && text(post, ['repost_id']).isNotEmpty
-          ? text(post, ['repost_id'])
-          : id;
+      final target = isRepost ? postRepostId(post) : id;
+      if (target.isEmpty) return;
       await Api.deletePost(target);
       if (!mounted) return;
       snack(context, isRepost ? 'Репост удалён.' : 'Публикация удалена.');
@@ -295,9 +323,8 @@ class _PostCardState extends State<PostCard> {
     final type = await showComplaintSheet(context);
     if (type == null || !mounted) return;
     try {
-      final target = isRepost && text(post, ['repost_id']).isNotEmpty
-          ? text(post, ['repost_id'])
-          : id;
+      final target = isRepost ? postRepostId(post) : id;
+      if (target.isEmpty) return;
       await Api.complaintPost(target, type: type);
       if (mounted) snack(context, 'Жалоба отправлена.');
     } catch (e) {
@@ -339,13 +366,18 @@ class _PostCardState extends State<PostCard> {
     );
   }
 
-  void _openAuthor() {
-    if (nickname.isEmpty) return;
+  void _openProfile(String nick) {
+    final value = nick.replaceFirst(RegExp(r'^@'), '').trim();
+    if (value.isEmpty) return;
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => PublicProfile(nickname: nickname)),
+      MaterialPageRoute(builder: (_) => PublicProfile(nickname: value)),
     );
   }
+
+  void _openAuthor() => _openProfile(nickname);
+
+  void _openRepostAuthor() => _openProfile(text(repostAuthor, ['nickname']));
 
   // ---------- построение ----------
 
@@ -360,6 +392,11 @@ class _PostCardState extends State<PostCard> {
     final date = timeAgo(post['created_at']);
     final repostComment = text(post, ['repost_comment']);
     final repostNick = text(repostAuthor, ['nickname']);
+    final repostName = text(
+      repostAuthor,
+      ['name'],
+      repostNick.isEmpty ? 'Пользователь' : repostNick,
+    );
 
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
@@ -373,19 +410,77 @@ class _PostCardState extends State<PostCard> {
         children: [
           if (isRepost)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+              padding: const EdgeInsets.fromLTRB(15, 12, 15, 0),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(Icons.repeat_rounded, size: 16, color: muted),
-                  const SizedBox(width: 6),
+                  GestureDetector(
+                    onTap: _openRepostAuthor,
+                    child: avatar(
+                      repostName,
+                      radius: 15,
+                      fontSize: 12,
+                      url: avatarUrl(repostAuthor),
+                    ),
+                  ),
+                  const SizedBox(width: 9),
                   Expanded(
-                    child: Text(
-                      repostNick.isEmpty
-                          ? 'Репост'
-                          : '@$repostNick поделился записью',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: muted, fontSize: 12),
+                    child: GestureDetector(
+                      onTap: _openRepostAuthor,
+                      behavior: HitTestBehavior.opaque,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.repeat_rounded,
+                                  size: 14, color: muted),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: [
+                                      if (repostNick.isNotEmpty)
+                                        TextSpan(
+                                          text: '@$repostNick',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      TextSpan(
+                                        text: repostNick.isEmpty
+                                            ? 'Репост'
+                                            : ' поделился записью',
+                                        style: const TextStyle(
+                                          color: muted,
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (repostComment.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 5),
+                              child: Text(
+                                repostComment,
+                                maxLines: 4,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -470,17 +565,22 @@ class _PostCardState extends State<PostCard> {
                       value: 'repost',
                       child: Text('Поделиться (репост)'),
                     ),
-                    if (own && !isRepost)
+                    if (canEdit)
                       const PopupMenuItem(
                         value: 'edit',
                         child: Text('Редактировать'),
                       ),
-                    if (canDelete)
+                    if (canDeleteRepost)
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Удалить репост'),
+                      ),
+                    if (canDeleteOriginal)
                       const PopupMenuItem(
                         value: 'delete',
                         child: Text('Удалить'),
                       ),
-                    if (!own)
+                    if (canComplain)
                       const PopupMenuItem(
                         value: 'complain',
                         child: Text('Пожаловаться'),
@@ -490,14 +590,6 @@ class _PostCardState extends State<PostCard> {
               ],
             ),
           ),
-          if (repostComment.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                repostComment,
-                style: const TextStyle(fontSize: 14, height: 1.5),
-              ),
-            ),
           if (thumb != null && thumb.isNotEmpty)
             isVideo
                 ? Padding(
@@ -523,7 +615,8 @@ class _PostCardState extends State<PostCard> {
                         height: 220,
                         color: const Color(0xFF202020),
                         child: const Center(
-                          child: Icon(Icons.broken_image_outlined, color: muted),
+                          child:
+                              Icon(Icons.broken_image_outlined, color: muted),
                         ),
                       ),
                       loadingBuilder: (c, child, progress) => progress == null
@@ -709,11 +802,15 @@ class PostDetailScreen extends StatefulWidget {
     required this.url,
     this.initial,
     this.myId,
+    this.openComments = false,
+    this.commentId,
   });
 
   final String url;
   final Map<String, dynamic>? initial;
   final String? myId;
+  final bool openComments;
+  final String? commentId;
 
   @override
   State<PostDetailScreen> createState() => _PostDetailScreenState();
@@ -725,6 +822,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
   String? error;
   bool loading = true;
   bool viewed = false;
+  bool _commentsOpened = false;
 
   @override
   void initState() {
@@ -778,6 +876,29 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     }
   }
 
+  /// Открывает комментарии один раз, если запись пришла из уведомления
+  /// о комментарии/упоминании. Целевой комментарий подсвечивается в ленте.
+  void _openCommentsFromNotification(Map<String, dynamic> post) {
+    if (_commentsOpened) return;
+    if (!widget.openComments &&
+        (widget.commentId == null || widget.commentId!.isEmpty)) {
+      return;
+    }
+    final targetId = postId(post);
+    if (targetId.isEmpty) return;
+    _commentsOpened = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showCommentsSheet(
+        context,
+        targetId: targetId,
+        myId: myId,
+        onChanged: _load,
+        focusCommentId: widget.commentId,
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = post;
@@ -806,6 +927,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
         ),
       );
     } else {
+      _openCommentsFromNotification(p);
       body = RefreshIndicator(
         onRefresh: _load,
         child: ListView(
@@ -816,7 +938,8 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
                   error!,
-                  style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+                  style:
+                      const TextStyle(color: Colors.orangeAccent, fontSize: 12),
                 ),
               ),
             PostCard(
@@ -827,6 +950,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
                 if (mounted) Navigator.pop(context, true);
               },
               onChanged: () {},
+              onReposted: _load,
             ),
           ],
         ),

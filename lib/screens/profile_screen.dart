@@ -47,7 +47,8 @@ class _PublicProfileState extends State<PublicProfile> {
       // 0 — подписка уже оформлена.
       return text(u, ['canFollow']) == '0';
     }
-    return truthy(pick(u, ['is_follow', 'followed', 'following', 'is_following']));
+    return truthy(
+        pick(u, ['is_follow', 'followed', 'following', 'is_following']));
   }
 
   Future<void> _load() async {
@@ -113,8 +114,9 @@ class _PublicProfileState extends State<PublicProfile> {
           posts.clear();
           hasMorePosts = false;
         }
-        final known = posts.map(postId).toSet();
-        final fresh = list.where((p) => !known.contains(postId(p))).toList();
+        final known = posts.map(postRecordKey).toSet();
+        final fresh =
+            list.where((p) => !known.contains(postRecordKey(p))).toList();
         posts.addAll(fresh);
         hasMorePosts = list.length >= _postsPageSize && fresh.isNotEmpty;
       });
@@ -195,7 +197,8 @@ class _PublicProfileState extends State<PublicProfile> {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: panel,
-          title: Text('Заблокировать @${text(u, ['nickname'], widget.nickname)}?'),
+          title:
+              Text('Заблокировать @${text(u, ['nickname'], widget.nickname)}?'),
           content: const Text(
               'Пользователь больше не сможет писать вам и видеть ваш профиль.'),
           actions: [
@@ -221,7 +224,11 @@ class _PublicProfileState extends State<PublicProfile> {
       }
       if (mounted) {
         setState(() => blocked = !blocked);
-        snack(context, blocked ? 'Пользователь заблокирован.' : 'Пользователь разблокирован.');
+        snack(
+            context,
+            blocked
+                ? 'Пользователь заблокирован.'
+                : 'Пользователь разблокирован.');
         _load();
       }
     } catch (e) {
@@ -273,11 +280,24 @@ class _PublicProfileState extends State<PublicProfile> {
     }
   }
 
-  void _openList(String title, Future<List<dynamic>> Function() loader) {
+  void _openUserList({
+    required String title,
+    required Object userId,
+    required bool followers,
+  }) {
+    Future<List<dynamic>> load({Object? offsetId}) => followers
+        ? Api.followers(userId, limit: 10, offsetId: offsetId)
+        : Api.following(userId, limit: 10, offsetId: offsetId);
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => UserListScreen(title: title, loader: loader),
+        builder: (_) => UserListScreen(
+          title: title,
+          loader: () => load(),
+          moreLoader: (offsetId) => load(offsetId: offsetId),
+          ownerId: userId,
+          myId: myId,
+        ),
       ),
     );
   }
@@ -383,7 +403,8 @@ class _PublicProfileState extends State<PublicProfile> {
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: Text(error!,
-                  style: const TextStyle(color: Colors.orangeAccent, fontSize: 12)),
+                  style: const TextStyle(
+                      color: Colors.orangeAccent, fontSize: 12)),
             ),
           Center(
             child: avatar(name, radius: 46, fontSize: 30, url: avatarUrl(u)),
@@ -437,10 +458,28 @@ class _PublicProfileState extends State<PublicProfile> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              _statColumn('Подписчики', _statValue(u, ['followers', 'followers_count'])),
+              _statColumn(
+                'Подписчики',
+                _statValue(u, ['followers', 'followers_count']),
+                onTap: id == null
+                    ? null
+                    : () => _openUserList(
+                          title: 'Подписчики',
+                          userId: id,
+                          followers: true,
+                        ),
+              ),
               _statColumn('Подписки',
-                  _statValue(u, ['follow', 'follow_count', 'following_count'])),
-              _statColumn('Публикации', _statValue(u, ['posts_count', 'posts'])),
+                  _statValue(u, ['follow', 'follow_count', 'following_count']),
+                  onTap: id == null
+                      ? null
+                      : () => _openUserList(
+                            title: 'Подписки',
+                            userId: id,
+                            followers: false,
+                          )),
+              _statColumn(
+                  'Публикации', _statValue(u, ['posts_count', 'posts'])),
             ],
           ),
           const SizedBox(height: 22),
@@ -532,14 +571,22 @@ class _PublicProfileState extends State<PublicProfile> {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () => _openList('Подписчики', () => Api.followers(id)),
+                    onPressed: () => _openUserList(
+                      title: 'Подписчики',
+                      userId: id,
+                      followers: true,
+                    ),
                     child: const Text('Подписчики'),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: () => _openList('Подписки', () => Api.following(id)),
+                    onPressed: () => _openUserList(
+                      title: 'Подписки',
+                      userId: id,
+                      followers: false,
+                    ),
                     child: const Text('Подписки'),
                   ),
                 ),
@@ -568,7 +615,8 @@ class _PublicProfileState extends State<PublicProfile> {
                     ),
                   const SizedBox(height: 10),
                   Text(text(poem, ['poem']),
-                      style: const TextStyle(height: 1.6, color: Colors.white70)),
+                      style:
+                          const TextStyle(height: 1.6, color: Colors.white70)),
                 ],
               ),
             ),
@@ -643,14 +691,16 @@ class _PublicProfileState extends State<PublicProfile> {
       ];
     }
     for (final p in posts) {
-      final pid = postId(p);
+      final recordKey = postRecordKey(p);
       out.add(PostCard(
-        key: ValueKey('profile-$pid'),
+        key: ValueKey('profile-$recordKey'),
         post: p,
         myId: myId,
+        onReposted: () => _loadPosts(reset: true),
         onDeleted: () {
           if (mounted) {
-            setState(() => posts.removeWhere((x) => postId(x) == pid));
+            setState(() =>
+                posts.removeWhere((x) => postRecordKey(x) == recordKey));
           }
         },
         onChanged: () {},
@@ -667,30 +717,69 @@ class _PublicProfileState extends State<PublicProfile> {
     return out;
   }
 
-  Widget _statColumn(String label, Widget value) => Column(
-        children: [
-          value,
-          Text(label, style: const TextStyle(fontSize: 11, color: muted)),
-        ],
-      );
-}
-
-Widget statColumn(String label, dynamic value) => Column(
+  Widget _statColumn(String label, Widget value, {VoidCallback? onTap}) {
+    final content = Column(
       children: [
-        Text(
-          value is List ? '${value.length}' : (value?.toString() ?? '—'),
-          style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
-        ),
+        value,
         Text(label, style: const TextStyle(fontSize: 11, color: muted)),
       ],
     );
+    if (onTap == null) return content;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: content,
+      ),
+    );
+  }
+}
+
+Widget statColumn(String label, dynamic value, {VoidCallback? onTap}) {
+  final content = Column(
+    children: [
+      Text(
+        value is List ? '${value.length}' : (value?.toString() ?? '—'),
+        style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
+      ),
+      Text(label, style: const TextStyle(fontSize: 11, color: muted)),
+    ],
+  );
+  if (onTap == null) return content;
+  return InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(10),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      child: content,
+    ),
+  );
+}
 
 /// Список пользователей (подписчики / подписки / заблокированные).
 class UserListScreen extends StatefulWidget {
-  const UserListScreen({super.key, required this.title, required this.loader});
+  const UserListScreen({
+    super.key,
+    required this.title,
+    required this.loader,
+    this.moreLoader,
+    this.ownerId,
+    this.myId,
+    this.pageSize = 10,
+  });
 
   final String title;
   final Future<List<dynamic>> Function() loader;
+  final Future<List<dynamic>> Function(Object? offsetId)? moreLoader;
+
+  /// Владелец списка: на его строке кнопку подписки не показываем.
+  final Object? ownerId;
+
+  /// Текущий пользователь: на своей строке кнопку подписки не показываем
+  /// даже в чужом списке подписчиков/подписок.
+  final String? myId;
+  final int pageSize;
 
   @override
   State<UserListScreen> createState() => _UserListScreenState();
@@ -699,11 +788,16 @@ class UserListScreen extends StatefulWidget {
 class _UserListScreenState extends State<UserListScreen> {
   List<Map<String, dynamic>> users = [];
   bool loading = true;
+  bool loadingMore = false;
+  bool hasMore = false;
+  Object? cursor;
   String? error;
+  String? _myId;
 
   @override
   void initState() {
     super.initState();
+    _myId = widget.myId;
     _load();
   }
 
@@ -715,19 +809,129 @@ class _UserListScreenState extends State<UserListScreen> {
       });
     }
     try {
+      if (_myId == null || _myId!.isEmpty) {
+        try {
+          final me = await Api.me();
+          _myId = pick(me, ['id', 'user_id'])?.toString();
+        } catch (_) {
+          // Список откроется и без id: строки с canFollow останутся.
+        }
+      }
       final raw = await widget.loader();
       if (!mounted) return;
       setState(() {
-        users = raw
-            .whereType<Map>()
-            .map((item) => asMap(item['user'] is Map ? item['user'] : item))
-            .toList();
+        users = raw.whereType<Map>().map(_userOf).toList();
+        cursor = users.isEmpty ? null : pick(users.last, ['id', 'user_id']);
+        hasMore = widget.moreLoader != null && raw.length >= widget.pageSize;
       });
     } catch (e) {
       if (mounted) setState(() => error = cleanError(e));
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  Map<String, dynamic> _userOf(Map item) {
+    final outer = asMap(item);
+    final inner = asMap(outer['user']);
+    return inner.isEmpty ? outer : {...outer, ...inner};
+  }
+
+  Future<void> _loadMore() async {
+    final loader = widget.moreLoader;
+    if (loader == null || loadingMore || !hasMore || cursor == null) return;
+    setState(() => loadingMore = true);
+    try {
+      final raw = await loader(cursor);
+      final page = raw.whereType<Map>().map(_userOf).toList();
+      final known =
+          users.map((u) => text(u, ['id', 'user_id', 'nickname'])).toSet();
+      final fresh = page
+          .where((u) => !known.contains(text(u, ['id', 'user_id', 'nickname'])))
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        users.addAll(fresh);
+        if (page.isNotEmpty) {
+          cursor = pick(page.last, ['id', 'user_id']) ?? cursor;
+        }
+        hasMore = page.length >= widget.pageSize && fresh.isNotEmpty;
+      });
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => loadingMore = false);
+    }
+  }
+
+  /// Подписан ли текущий пользователь на строку списка. Сервер отдаёт
+  /// canFollow: 1 — можно подписаться (ещё не подписан), 0 — уже подписан.
+  bool _isFollowing(Map<String, dynamic> u) {
+    if (u['canFollow'] != null) return !truthy(u['canFollow']);
+    return truthy(
+        pick(u, ['is_follow', 'followed', 'following', 'is_following']));
+  }
+
+  Future<void> _toggleFollow(Map<String, dynamic> u) async {
+    final id = pick(u, ['id', 'user_id']);
+    if (id == null) return;
+    final currentlyFollowing = _isFollowing(u);
+    setState(() => u['_busy'] = true);
+    try {
+      if (currentlyFollowing) {
+        await Api.unfollow(id);
+      } else {
+        await Api.follow(id);
+      }
+      if (mounted) {
+        setState(() {
+          u['canFollow'] = currentlyFollowing ? 1 : 0;
+          u['is_follow'] = !currentlyFollowing;
+        });
+      }
+    } catch (e) {
+      if (mounted) snack(context, cleanError(e));
+    } finally {
+      if (mounted) setState(() => u.remove('_busy'));
+    }
+  }
+
+  Widget _followButton(Map<String, dynamic> u) {
+    final id = pick(u, ['id', 'user_id']);
+    if (id == null) return const SizedBox.shrink();
+    final idText = id.toString();
+    if ((widget.ownerId != null && idText == widget.ownerId.toString()) ||
+        (_myId != null && _myId!.isNotEmpty && idText == _myId) ||
+        truthy(u['currentUser'])) {
+      return const SizedBox.shrink();
+    }
+    if (u['canFollow'] == null) return const SizedBox.shrink();
+    final canFollow = truthy(u['canFollow']);
+    final busy = truthy(u['_busy']);
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: canFollow
+          ? FilledButton(
+              onPressed: busy ? null : () => _toggleFollow(u),
+              style: FilledButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: Colors.black,
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+              ),
+              child: const Text('Подписаться',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+            )
+          : OutlinedButton(
+              onPressed: busy ? null : () => _toggleFollow(u),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+              ),
+              child: const Text('Отписаться',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+    );
   }
 
   @override
@@ -742,7 +946,8 @@ class _UserListScreenState extends State<UserListScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(error!, textAlign: TextAlign.center,
+              Text(error!,
+                  textAlign: TextAlign.center,
                   style: const TextStyle(color: muted)),
               const SizedBox(height: 10),
               OutlinedButton(onPressed: _load, child: const Text('Повторить')),
@@ -751,33 +956,51 @@ class _UserListScreenState extends State<UserListScreen> {
         ),
       );
     } else if (users.isEmpty) {
-      body = const Center(
-        child: Text('Здесь пока никого.', style: TextStyle(color: muted)),
+      body = Center(
+        child: Text(
+          widget.title == 'Подписчики'
+              ? 'Подписчиков пока нет.'
+              : (widget.title == 'Подписки'
+                  ? 'Подписок пока нет.'
+                  : 'Здесь пока никого.'),
+          style: const TextStyle(color: muted),
+        ),
       );
     } else {
       body = RefreshIndicator(
         onRefresh: _load,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
-          children: users.map((u) {
-            final nick = text(u, ['nickname']);
-            final name = text(u, ['name'], nick.isEmpty ? 'Пользователь' : nick);
-            return ListTile(
-              leading: avatar(name, url: avatarUrl(u)),
-              title: Text(name),
-              subtitle: nick.isEmpty
-                  ? null
-                  : Text('@$nick', style: const TextStyle(color: muted)),
-              onTap: nick.isEmpty
-                  ? null
-                  : () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => PublicProfile(nickname: nick),
+          children: [
+            ...users.map((u) {
+              final nick = text(u, ['nickname']);
+              final name =
+                  text(u, ['name'], nick.isEmpty ? 'Пользователь' : nick);
+              return ListTile(
+                leading: avatar(name, url: avatarUrl(u)),
+                title: Text(name),
+                subtitle: nick.isEmpty
+                    ? null
+                    : Text('@$nick', style: const TextStyle(color: muted)),
+                trailing: _followButton(u),
+                onTap: nick.isEmpty
+                    ? null
+                    : () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => PublicProfile(nickname: nick),
+                          ),
                         ),
-                      ),
-            );
-          }).toList(),
+              );
+            }),
+            if (hasMore)
+              Center(
+                child: TextButton(
+                  onPressed: loadingMore ? null : _loadMore,
+                  child: Text(loadingMore ? 'Загружаем…' : 'Показать ещё'),
+                ),
+              ),
+          ],
         ),
       );
     }

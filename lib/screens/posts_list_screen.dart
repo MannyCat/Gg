@@ -64,8 +64,11 @@ class _PostsListScreenState extends State<PostsListScreen> {
       if (!mounted) return;
       setState(() {
         if (reset) posts.clear();
-        posts.addAll(list);
-        hasMore = list.length >= pageSize;
+        final known = posts.map(postRecordKey).toSet();
+        final fresh =
+            list.where((p) => !known.contains(postRecordKey(p))).toList();
+        posts.addAll(fresh);
+        hasMore = list.length >= pageSize && fresh.isNotEmpty;
       });
     } catch (e) {
       if (mounted && reset) setState(() => error = cleanError(e));
@@ -125,13 +128,17 @@ class _PostsListScreenState extends State<PostsListScreen> {
               );
             }
             final p = posts[index];
-            final id = postId(p);
+            final recordKey = postRecordKey(p);
             return PostCard(
-              key: ValueKey('$id-$index'),
+              key: ValueKey('posts-list-$recordKey'),
               post: p,
               myId: myId,
+              onReposted: () => _load(reset: true),
               onDeleted: () {
-                if (mounted) setState(() => posts.removeAt(index));
+                if (mounted) {
+                  setState(() => posts
+                      .removeWhere((x) => postRecordKey(x) == recordKey));
+                }
               },
             );
           },

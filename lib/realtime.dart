@@ -2,9 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import 'api.dart';
+import 'util.dart';
 
 /// Счётчик входящих событий личных сообщений — по нему список бесед
 /// обновляется сразу, без ожидания таймера.
@@ -40,6 +41,19 @@ class Realtime {
   int _retry = 0;
   Timer? _reconnectTimer;
   Timer? _pingTimer;
+  Timer? _resubTimer;
+
+  /// Резервный опрос бесед: сервер Grustnogram не всегда присылает
+  /// Pusher-события о новых сообщениях, поэтому дополнительно проверяем
+  /// `/dialogs` и сами поднимаем те же события `msg`, что и Pusher.
+  static const Duration _pollInterval = Duration(seconds: 3);
+  Timer? _inboxTimer;
+  bool _inboxPolling = false;
+  bool _inboxInitialized = false;
+  bool _foreground = true;
+  String? _inboxUserId;
+  String _myNickname = '';
+  final Map<String, String> _lastMsgIds = {};
 
   final Map<String, Map<String, List<void Function(dynamic)>>> _handlers = {};
   final Set<String> _channels = {};
@@ -63,12 +77,15 @@ class Realtime {
     _reconnectTimer = null;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _resubTimer?.cancel();
+    _resubTimer = null;
     _connecting = false;
     _socketId = null;
     _subscribed.clear();
     _subscribing.clear();
     _channels.clear();
     _handlers.clear();
+    _stopInboxPolling();
     final socket = _socket;
     _socket = null;
     try {
@@ -89,6 +106,8 @@ class Realtime {
     _reconnectTimer = null;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _resubTimer?.cancel();
+    _resubTimer = null;
     _socketId = null;
     _connecting = false;
     _subscribed.clear();
@@ -135,6 +154,8 @@ class Realtime {
     _connecting = false;
     _pingTimer?.cancel();
     _pingTimer = null;
+    _resubTimer?.cancel();
+    _resubTimer = null;
     _subscribed.clear();
     _subscribing.clear();
     if (_enabled) _scheduleReconnect();
@@ -197,14 +218,38 @@ class Realtime {
       return;
     }
     if (event == 'pusher_internal:subscription_error') {
-      _subscribing.remove('${decoded['channel'] ?? ''}');
+      final channel = '${decoded['channel'] ?? ''}';
+      _subscribing.remove(channel);
+      _scheduleResubscribe();
       return;
     }
     if (event.startsWith('pusher')) return;
     final channel = '${decoded['channel'] ?? ''}';
+    final data = _decodeData(decoded['data']);
+    _dispatch(channel, event, data);
+  }
+
+  /// Передаёт событие подписчикам канала. Для `msg` заодно запоминает
+  /// id последнего сообщения, чтобы опрос не показал уведомление дважды,
+  /// если Pusher всё-таки доставил событие раньше.
+  void _dispatch(String channel, String event, dynamic data) {
+    if (event == _eventMsg && data is Map) {
+      final map = Map<String, dynamic>.from(data);
+      if (_inboxInitialized) {
+        final circleId = channel.startsWith('private-user-')
+            ? text(map, ['id_circle', 'circle_id', 'chat_id', 'dialog_id'])
+            : channel.startsWith('private-')
+                ? channel.substring('private-'.length)
+                : '';
+        final msgId = text(map, ['id']);
+        if (circleId.isNotEmpty && msgId.isNotEmpty) {
+          _lastMsgIds[circleId] = msgId;
+        }
+      }
+      data = map;
+    }
     final handlers = _handlers[channel]?[event];
     if (handlers == null || handlers.isEmpty) return;
-    final data = _decodeData(decoded['data']);
     for (final handler in List<void Function(dynamic)>.from(handlers)) {
       try {
         handler(data);
@@ -212,6 +257,22 @@ class Realtime {
         debugPrint('[realtime] handler error: $e');
       }
     }
+  }
+
+  /// Повторная попытка подписаться на каналы, для которых не прошла
+  /// авторизация Pusher (например, из-за кратковременного сбоя сети).
+  void _scheduleResubscribe() {
+    if (!_enabled) return;
+    _resubTimer?.cancel();
+    _resubTimer = Timer(const Duration(seconds: 5), () {
+      if (!connected) return;
+      for (final channel in List<String>.from(_channels)) {
+        if (!_subscribed.contains(channel) &&
+            !_subscribing.contains(channel)) {
+          _subscribeNow(channel);
+        }
+      }
+    });
   }
 
   dynamic _decodeData(dynamic data) {
@@ -257,6 +318,7 @@ class Realtime {
     } catch (e) {
       _subscribing.remove(channel);
       debugPrint('[realtime] auth $channel failed: $e');
+      _scheduleResubscribe();
     }
   }
 
@@ -295,6 +357,7 @@ class Realtime {
           'data': {'channel': channel},
         });
       }
+      _stopInboxPollingIfIdle();
     }
   }
 
@@ -322,18 +385,150 @@ class Realtime {
   }
 
   /// Подписка на новые сообщения во всех беседах пользователя.
+  ///
+  /// Помимо Pusher-канала включает резервный опрос `/dialogs`, потому что
+  /// сервер может не присылать события `msg` в Pusher. [myNickname] нужен,
+  /// чтобы не показывать уведомление о собственных сообщениях.
   VoidCallback watchInbox(
     String userId,
-    void Function(Map<String, dynamic> data) onMessage,
-  ) {
+    void Function(Map<String, dynamic> data) onMessage, {
+    String? myNickname,
+  }) {
     if (userId.isEmpty) return () {};
     final channel = 'private-user-$userId';
+    if (myNickname != null && myNickname.isNotEmpty) {
+      _myNickname = myNickname;
+    }
     void handler(dynamic data) {
       neoInboxTick.value++;
       if (data is Map) onMessage(Map<String, dynamic>.from(data));
     }
 
     subscribe(channel, _eventMsg, handler);
-    return () => unsubscribe(channel, _eventMsg, handler);
+    _inboxUserId = userId;
+    _ensureInboxPolling();
+    return () {
+      unsubscribe(channel, _eventMsg, handler);
+      _stopInboxPollingIfIdle();
+    };
+  }
+
+  /// Сообщает сервису, что приложение на переднем плане. В фоне опрос
+  /// бесед останавливается, а при возврате сразу возобновляется.
+  void setForeground(bool value) {
+    if (_foreground == value) return;
+    _foreground = value;
+    if (!value) {
+      _inboxTimer?.cancel();
+      _inboxTimer = null;
+    } else {
+      _ensureInboxPolling();
+    }
+  }
+
+  void _ensureInboxPolling() {
+    if (_inboxTimer != null || _inboxUserId == null || !_foreground) return;
+    _inboxTimer = Timer.periodic(_pollInterval, (_) {
+      if (_inboxUserId != null) _pollInbox();
+    });
+    Timer.run(_pollInbox);
+  }
+
+  void _stopInboxPollingIfIdle() {
+    final userId = _inboxUserId;
+    if (userId != null && _handlers.containsKey('private-user-$userId')) {
+      return;
+    }
+    _stopInboxPolling();
+  }
+
+  void _stopInboxPolling() {
+    _inboxTimer?.cancel();
+    _inboxTimer = null;
+    _inboxPolling = false;
+    _inboxInitialized = false;
+    _inboxUserId = null;
+    _myNickname = '';
+    _lastMsgIds.clear();
+  }
+
+  Future<void> _pollInbox() async {
+    final userId = _inboxUserId;
+    if (userId == null || _inboxPolling || !_foreground) return;
+    // В фоне не опрашиваем сервер; после возврата в приложение следующий
+    // тик таймера сразу подхватит новые сообщения.
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    _inboxPolling = true;
+    try {
+      final raw = await Api.dialogs(limit: 30, type: 0)
+          .timeout(const Duration(seconds: 10));
+      if (_inboxUserId != userId) return;
+      final wasInitialized = _inboxInitialized;
+      final dialogs = raw.whereType<Map>().map(asMap).toList();
+      final nextIds = <String, String>{};
+      final own = <Map<String, dynamic>>[];
+      final incoming = <Map<String, dynamic>>[];
+      for (final dialog in dialogs) {
+        final circleId = text(dialog, ['id']);
+        if (circleId.isEmpty || circleId == '0') continue;
+        final last = asMap(dialog['last_message']);
+        if (last.isEmpty) continue;
+        final msgId = text(last, ['id']);
+        if (msgId.isEmpty || msgId == '0') continue;
+        nextIds[circleId] = msgId;
+        if (!wasInitialized) continue;
+        if (_lastMsgIds[circleId] == msgId) continue;
+        final lastUser = asMap(last['user']);
+        final nick = text(
+          last,
+          ['nickname'],
+          text(lastUser, ['nickname'], text(dialog, ['nickname'])),
+        );
+        final name = text(last, ['name'], text(lastUser, ['name']));
+        final mine = _myNickname.isNotEmpty &&
+            nick.toLowerCase() == _myNickname.toLowerCase();
+        final payload = <String, dynamic>{
+          ...last,
+          'id': msgId,
+          'id_circle': circleId,
+          'my': mine ? 1 : 0,
+          'message': text(last, ['message', 'text']),
+          'personal': dialog['personal'] ?? 0,
+          'dialog_title': text(dialog, ['title']),
+          'user': <String, dynamic>{
+            ...lastUser,
+            'nickname': nick,
+            if (name.isNotEmpty) 'name': name,
+            if (text(dialog, ['avatar']).isNotEmpty)
+              'avatar': text(dialog, ['avatar']),
+          },
+        };
+        if (mine) {
+          own.add(payload);
+        } else {
+          incoming.add(payload);
+        }
+      }
+      _lastMsgIds.addAll(nextIds);
+      _inboxInitialized = true;
+      if (!wasInitialized) return;
+      for (final payload in own) {
+        _dispatch(
+          'private-${text(payload, ['id_circle'])}',
+          _eventMsg,
+          payload,
+        );
+      }
+      for (final payload in incoming) {
+        final circleId = text(payload, ['id_circle']);
+        _dispatch('private-$circleId', _eventMsg, payload);
+        _dispatch('private-user-$userId', _eventMsg, payload);
+      }
+    } catch (e) {
+      debugPrint('[realtime] inbox poll failed: $e');
+    } finally {
+      _inboxPolling = false;
+    }
   }
 }

@@ -57,9 +57,8 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
   Future<void> _seekToFraction(double fraction) async {
     final controller = _controller;
     if (controller == null || !controller.value.isInitialized) return;
-    final total = _duration > Duration.zero
-        ? _duration
-        : controller.value.duration;
+    final total =
+        _duration > Duration.zero ? _duration : controller.value.duration;
     if (total <= Duration.zero) return;
     final clamped = fraction.clamp(0.0, 1.0).toDouble();
     final target = Duration(
@@ -192,8 +191,8 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
 
   @override
   Widget build(BuildContext context) {
-    final fg = widget.mine ? Colors.black : Colors.white;
-    final subtle = widget.mine ? Colors.black54 : muted;
+    final fg = Colors.white;
+    final subtle = widget.mine ? Colors.white70 : muted;
     final total = _duration > Duration.zero
         ? _duration
         : Duration(seconds: widget.durationSeconds ?? 0);
@@ -216,7 +215,7 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
                 width: 40,
                 height: 40,
                 decoration: BoxDecoration(
-                  color: widget.mine ? Colors.black12 : Colors.white12,
+                  color: Colors.white12,
                   shape: BoxShape.circle,
                 ),
                 alignment: Alignment.center,
@@ -260,9 +259,7 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
                       Flexible(
                         child: Text(
                           _error ??
-                              (widget.voice
-                                  ? 'Голосовое сообщение'
-                                  : 'Аудио'),
+                              (widget.voice ? 'Голосовое сообщение' : 'Аудио'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -295,8 +292,7 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
                               child: LinearProgressIndicator(
                                 value: progress,
                                 minHeight: 4,
-                                backgroundColor:
-                                    subtle.withValues(alpha: 0.35),
+                                backgroundColor: subtle.withValues(alpha: 0.35),
                                 valueColor: AlwaysStoppedAnimation<Color>(fg),
                               ),
                             ),
@@ -324,7 +320,7 @@ class _AudioMessagePlayerState extends State<AudioMessagePlayer> {
                           ),
                           decoration: BoxDecoration(
                             color: widget.mine
-                                ? Colors.black12
+                                ? Colors.white.withValues(alpha: 0.16)
                                 : Colors.white12,
                             borderRadius: BorderRadius.circular(8),
                           ),

@@ -138,7 +138,10 @@ class SecretsTabState extends State<SecretsTab> {
       busy.add('like$id');
       s['liked'] = was ? 0 : 1;
       if (s['likes'] is Map) {
-        s['likes'] = {...asMap(s['likes']), 'count': was ? (wasCount > 0 ? wasCount - 1 : 0) : wasCount + 1};
+        s['likes'] = {
+          ...asMap(s['likes']),
+          'count': was ? (wasCount > 0 ? wasCount - 1 : 0) : wasCount + 1
+        };
       } else if (s['likes'] != null) {
         s['likes'] = was ? (wasCount > 0 ? wasCount - 1 : 0) : wasCount + 1;
       }
@@ -272,8 +275,7 @@ class SecretsTabState extends State<SecretsTab> {
               padding: EdgeInsets.all(30),
               child: AppSpinner(),
             ),
-          if (error != null && items.isEmpty)
-            _errorBox(error!, reload),
+          if (error != null && items.isEmpty) _errorBox(error!, reload),
           if (!loading && error == null && items.isEmpty)
             const Padding(
               padding: EdgeInsets.all(24),
@@ -479,7 +481,8 @@ class SecretsTabState extends State<SecretsTab> {
                     PopupMenuItem(value: 'open', child: Text('Открыть')),
                     PopupMenuItem(
                         value: 'copy', child: Text('Скопировать ссылку')),
-                    PopupMenuItem(value: 'complain', child: Text('Пожаловаться')),
+                    PopupMenuItem(
+                        value: 'complain', child: Text('Пожаловаться')),
                   ],
                 ),
               ],
@@ -550,7 +553,10 @@ class SecretsTabState extends State<SecretsTab> {
     if (ok != true || !mounted) return;
     try {
       await Api.repostSecret(id, comment: comment);
-      if (mounted) snack(context, 'Репост опубликован.');
+      if (mounted) {
+        snack(context, 'Репост опубликован.');
+        reload();
+      }
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
     }
@@ -700,7 +706,10 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
       busy = true;
       s['liked'] = was ? 0 : 1;
       if (s['likes'] is Map) {
-        s['likes'] = {...asMap(s['likes']), 'count': was ? (wasCount > 0 ? wasCount - 1 : 0) : wasCount + 1};
+        s['likes'] = {
+          ...asMap(s['likes']),
+          'count': was ? (wasCount > 0 ? wasCount - 1 : 0) : wasCount + 1
+        };
       } else if (s['likes'] != null) {
         s['likes'] = was ? (wasCount > 0 ? wasCount - 1 : 0) : wasCount + 1;
       }
@@ -902,17 +911,20 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Text(error!,
-                    style: const TextStyle(color: Colors.orangeAccent, fontSize: 12)),
+                    style: const TextStyle(
+                        color: Colors.orangeAccent, fontSize: 12)),
               ),
             Row(
               children: [
                 const Icon(Icons.lock_outline, size: 16, color: muted),
                 const SizedBox(width: 6),
                 const Text('Секрет',
-                    style: TextStyle(color: muted, fontWeight: FontWeight.w700)),
+                    style:
+                        TextStyle(color: muted, fontWeight: FontWeight.w700)),
                 const Spacer(),
                 Text(when,
-                    style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                    style:
+                        const TextStyle(color: Colors.white38, fontSize: 11)),
               ],
             ),
             const SizedBox(height: 16),

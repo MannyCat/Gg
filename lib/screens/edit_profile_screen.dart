@@ -6,7 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../api.dart';
 import '../util.dart';
 
-/// Редактирование своего профиля: PUT /users/self (multipart).
+/// Редактирование своего профиля: PUT /users/self (поля в query).
 /// Закрывается с результатом true, если профиль сохранён.
 class EditProfileScreen extends StatefulWidget {
   const EditProfileScreen({super.key, required this.me});
@@ -24,6 +24,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   late final TextEditingController url;
   String? avatarLink;
   String? localAvatar;
+  bool avatarChanged = false;
   bool busy = false;
   bool uploading = false;
 
@@ -61,10 +62,12 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       setState(() {
         avatarLink = link;
         localAvatar = photo.path;
+        avatarChanged = true;
       });
       snack(context, 'Аватар загружен. Не забудьте сохранить профиль.');
     } catch (e) {
-      if (mounted) snack(context, 'Не удалось загрузить аватар: ${cleanError(e)}');
+      if (mounted)
+        snack(context, 'Не удалось загрузить аватар: ${cleanError(e)}');
     } finally {
       if (mounted) setState(() => uploading = false);
     }
@@ -76,14 +79,26 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
       snack(context, 'Никнейм не может быть пустым.');
       return;
     }
+    final link = url.text.trim();
+    if (link.isNotEmpty) {
+      final parsed = Uri.tryParse(link);
+      if (parsed == null ||
+          !parsed.hasAuthority ||
+          (parsed.scheme != 'http' && parsed.scheme != 'https')) {
+        snack(context, 'Ссылка должна начинаться с http:// или https://');
+        return;
+      }
+    }
     setState(() => busy = true);
     try {
       await Api.editProfile(
         name: name.text.trim(),
         nickname: nickname.text.trim(),
         about: about.text.trim(),
-        url: url.text.trim(),
-        avatar: avatarLink,
+        url: link,
+        // Если аватар не меняли, поле avatar не отправляем — сервер
+        // сохранит прежнюю ссылку.
+        avatar: avatarChanged ? avatarLink : null,
       );
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
