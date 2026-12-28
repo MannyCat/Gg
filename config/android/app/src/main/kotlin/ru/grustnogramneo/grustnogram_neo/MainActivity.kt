@@ -2,6 +2,7 @@ package ru.grustnogramneo.grustnogram_neo
 
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -15,12 +16,18 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "neo/updates"
         private const val SAVE_CHANNEL = "neo/save"
         private const val AUTHORITY_SUFFIX = ".neo.updates"
+
+        // SHA-256 сертификата релизного ключа подписи (0.14.0+). Ключ хранится
+        // только в секретах GitHub Actions; APK с другой подписью не ставим.
+        private const val PINNED_CERT_SHA256 =
+            "53cb2942f44fb4e35a016597e1ad9c2f077f9559abe124740f5cf30586586148"
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -118,6 +125,54 @@ class MainActivity : FlutterActivity() {
         return dir
     }
 
+    private fun hex(bytes: ByteArray): String =
+        bytes.joinToString("") { "%02x".format(it) }
+
+    private fun fileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return hex(digest.digest())
+    }
+
+    private fun sha256(cert: ByteArray): String =
+        hex(MessageDigest.getInstance("SHA-256").digest(cert))
+
+    private fun signerDigests(archive: PackageInfo): List<String> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = archive.signingInfo ?: return emptyList()
+            val signers = info.apkContentsSigners ?: return emptyList()
+            return signers.map { sha256(it.toByteArray()) }
+        }
+        @Suppress("DEPRECATION")
+        val signatures = archive.signatures ?: return emptyList()
+        return signatures.map { sha256(it.toByteArray()) }
+    }
+
+    private fun installedSignerDigests(): List<String> {
+        val info: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            packageManager.getPackageInfo(
+                packageName,
+                PackageManager.PackageInfoFlags.of(
+                    PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                )
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        }
+        return signerDigests(info)
+    }
+
     private fun installApk(call: MethodCall, result: MethodChannel.Result) {
         val rawPath = call.argument<String>("path")
         if (rawPath.isNullOrBlank()) {
@@ -157,6 +212,64 @@ class MainActivity : FlutterActivity() {
             result.error(
                 "BAD_APK",
                 "Файл повреждён или не является обновлением Grustnogram Neo. Скачайте его заново.",
+                null
+            )
+            return
+        }
+
+        // Контрольная сумма из релиза GitHub (поле digest): отсекает
+        // повреждённый или подменённый при скачивании файл.
+        val expectedSha = call.argument<String>("sha256")?.trim()?.lowercase().orEmpty()
+        if (expectedSha.isNotEmpty()) {
+            if (!Regex("^[0-9a-f]{64}$").matches(expectedSha)) {
+                result.error(
+                    "BAD_HASH",
+                    "В релизе указана некорректная контрольная сумма APK. Скачайте обновление с GitHub вручную.",
+                    null
+                )
+                return
+            }
+            val actualSha = try {
+                fileSha256(file)
+            } catch (e: Exception) {
+                result.error(
+                    "BAD_HASH",
+                    "Не удалось проверить файл обновления. Скачайте его заново.",
+                    e.message
+                )
+                return
+            }
+            if (actualSha != expectedSha) {
+                result.error(
+                    "BAD_HASH",
+                    "Файл обновления повреждён: контрольная сумма не совпадает. Скачайте его заново.",
+                    null
+                )
+                return
+            }
+        }
+
+        // Подпись APK должна совпадать с закреплённым сертификатом релизного
+        // ключа, а установленное приложение — иметь ту же подпись (иначе
+        // Android всё равно не установит обновление поверх).
+        val apkSigners = signerDigests(archive)
+        if (apkSigners.size != 1 || apkSigners[0] != PINNED_CERT_SHA256) {
+            result.error(
+                "SIGNATURE_MISMATCH",
+                "Обновление подписано неизвестным ключом и не будет установлено. Скачайте APK из официального раздела Releases.",
+                null
+            )
+            return
+        }
+        val installedSigners = try {
+            installedSignerDigests()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (installedSigners.isNotEmpty() && !installedSigners.contains(PINNED_CERT_SHA256)) {
+            result.error(
+                "SIGNATURE_CHANGED",
+                "Установленная версия подписана другим ключом. Удалите приложение и установите APK из раздела Releases заново — дальше обновления будут ставиться поверх.",
                 null
             )
             return

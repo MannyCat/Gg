@@ -199,7 +199,10 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       _error = null;
     });
     try {
-      final result = await UpdateInstaller.installApk(apk);
+      final result = await UpdateInstaller.installApk(
+        apk,
+        sha256: release.apkSha256,
+      );
       if (!mounted) return;
       setState(() {
         _installBusy = false;

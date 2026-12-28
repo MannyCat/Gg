@@ -25,6 +25,7 @@ class NeoRelease {
     required this.pageUrl,
     this.apkUrl,
     this.apkSize,
+    this.apkSha256,
     this.publishedAt,
   });
 
@@ -37,6 +38,10 @@ class NeoRelease {
   final String pageUrl;
   final String? apkUrl;
   final int? apkSize;
+
+  /// SHA-256 APK в нижнем регистре (из поля `digest` релиза GitHub), если он
+  /// опубликован. Используется для проверки целостности скачанного файла.
+  final String? apkSha256;
   final DateTime? publishedAt;
 
   String get displayTitle =>
@@ -132,6 +137,7 @@ class UpdateService {
     final assets = json['assets'];
     String? apkUrl;
     int? apkSize;
+    String? apkSha256;
     if (assets is List) {
       for (final raw in assets) {
         if (raw is! Map) continue;
@@ -140,10 +146,12 @@ class UpdateService {
         if (url.isEmpty || !name.toLowerCase().endsWith('.apk')) continue;
         final size = raw['size'];
         final sizeNum = size is num ? size.toInt() : null;
+        final sha = sha256FromDigest(raw['digest']);
         final preferred = name.toLowerCase().contains('neo');
         if (apkUrl == null || preferred) {
           apkUrl = url;
           apkSize = sizeNum;
+          apkSha256 = sha;
         }
         if (preferred) break;
       }
@@ -160,8 +168,19 @@ class UpdateService {
           .toString(),
       apkUrl: apkUrl,
       apkSize: apkSize,
+      apkSha256: apkSha256,
       publishedAt: published,
     );
+  }
+
+  /// Достаёт SHA-256 из поля `digest` релиза GitHub (`sha256:<hex>`).
+  /// Возвращает `null`, если поле отсутствует или имеет другой формат.
+  static String? sha256FromDigest(Object? raw) {
+    final value = (raw ?? '').toString().trim().toLowerCase();
+    if (!value.startsWith('sha256:')) return null;
+    final hex = value.substring(7).trim();
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(hex)) return null;
+    return hex;
   }
 
   /// `v0.8.0` / `release-0.8.0` → `0.8.0`; если цифр нет — тег как есть.

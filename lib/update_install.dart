@@ -288,11 +288,19 @@ class UpdateInstaller {
   }
 
   /// Открывает системный установщик Android для скачанного APK.
-  static Future<UpdateInstallResult> installApk(File file) async {
+  ///
+  /// Перед запуском установщика нативная часть проверяет контрольную сумму
+  /// файла ([sha256] из релиза GitHub, если она известна), имя пакета и
+  /// подпись APK. Повреждённый файл удаляется, чтобы его можно было
+  /// скачать заново.
+  static Future<UpdateInstallResult> installApk(
+    File file, {
+    String? sha256,
+  }) async {
     try {
       final status = await _channel.invokeMethod<String>(
         'installApk',
-        {'path': file.path},
+        {'path': file.path, 'sha256': sha256 ?? ''},
       );
       switch (status) {
         case 'started':
@@ -307,6 +315,11 @@ class UpdateInstaller {
         'Установка APK внутри приложения доступна только в Android-сборке.',
       );
     } on PlatformException catch (e) {
+      if (e.code == 'BAD_HASH' || e.code == 'BAD_APK') {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
       throw UpdateException(
         e.message?.trim().isNotEmpty == true
             ? e.message!.trim()
