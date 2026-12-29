@@ -1,8 +1,8 @@
-﻿# Grustnogram Neo 0.14.1 (готовится к публикации)
+﻿# Grustnogram Neo 0.14.1
 
 Неофициальный независимый Android-клиент Grustnogram на Flutter. Это отдельный нативный интерфейс, не WebView.
 
-Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний опубликованный релиз: [Grustnogram Neo 0.14.0](https://github.com/MannyCat/Gg/releases/tag/v0.14.0). Версия 0.14.1 ещё не опубликована: все новые изменения накапливаются в ней до выхода релиза.
+Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний опубликованный релиз: [Grustnogram Neo 0.14.1](https://github.com/MannyCat/Gg/releases/tag/v0.14.1) (29 декабря 2026 года). Следующие изменения будут выходить в версии 0.14.2.
 
 ## Что нового в 0.14.1
 
@@ -326,4 +326,6 @@
 
 На телефоне проверялась версия 0.10.1: реальная отправка фото в чат показала, что сервер сохраняет вложения только из JSON-тела, поэтому в 0.10.2 отправка сообщений переведена на JSON. На устройстве версия 0.10.2 ещё не проверена (телефон был отключён от adb); исправление подтверждено анализом, тестами и сверкой с запросами сайта и ответами API. Предыдущие версии 0.8.0–0.10.2 (аватарки и переходы в профиль из чатов, удлинённый NEO-прелоадер, загрузка APK и установка через системный установщик, стикеры VK, SVG-реакции и исправление загрузки фото) опубликованы там же в Releases.
 
-Версия 0.14.1+35 (готовится к публикации): `flutter analyze --no-fatal-infos --no-fatal-warnings` — 0 ошибок и 0 предупреждений, 46 тестов пройдены (включая проверки вида записей профиля, масштабирования шрифта во всём MaterialApp и заголовка AppBar без ограничения Material); локальный APK `releases/grustnogram-neo-0.14.1.apk` — 59 348 909 байт, SHA-256 `aab4e22bffda07f9cafe8d2896c5772262934debbb158ba1b4ad90a37f72a5a3`, versionCode 35, versionName 0.14.1, подпись проверена `apksigner` (сертификат `53cb2942…86586148`). На телефоне сборка +35 не проверялась: adb не видит устройство.
+Версия 0.14.1+35: `flutter analyze --no-fatal-infos --no-fatal-warnings` — 0 ошибок и 0 предупреждений, 46 тестов пройдены (включая проверки вида записей профиля, масштабирования шрифта во всём MaterialApp и заголовка AppBar без ограничения Material). Локальный APK `releases/grustnogram-neo-0.14.1.apk` — 59 348 909 байт, SHA-256 `aab4e22bffda07f9cafe8d2896c5772262934debbb158ba1b4ad90a37f72a5a3`, versionCode 35, versionName 0.14.1.
+
+Релиз 0.14.1 опубликован 29 декабря 2026 года: коммит `b318a50c71787565cc521bc00feb1ffffb45cac4`, тег `v0.14.1`, сборки GitHub Actions [run 52456491846](https://github.com/MannyCat/Gg/actions/runs/52456491846) (тег) и [run 52456487944](https://github.com/MannyCat/Gg/actions/runs/52456487944) (`main`) завершились успешно. Опубликован [GitHub Release v0.14.1](https://github.com/MannyCat/Gg/releases/tag/v0.14.1) с ассетом [`grustnogram-neo-0.14.1.apk`](https://github.com/MannyCat/Gg/releases/download/v0.14.1/grustnogram-neo-0.14.1.apk) (59 348 829 байт, SHA-256 `7d3d4beb49b508d84bc8f5a31045fc63d5264c8cc16e40f94839ac17e24edab4`, versionCode 35, versionName 0.14.1; подпись проверена `apksigner`: Verifies, сертификат `53cb2942…86586148`). Приложение видит этот релиз через API как `latest`. На телефоне сборка +35 не проверялась: adb не видит устройство.
