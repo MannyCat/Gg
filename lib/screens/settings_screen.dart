@@ -4,8 +4,9 @@ import '../app_info.dart';
 import '../local_store.dart';
 import '../settings.dart';
 import '../util.dart';
+import '../widgets/app_text_scale.dart';
 
-/// Настройки Neo: шрифт чатов, AMOLED-тема, очистка кэша.
+/// Настройки Neo: размер шрифта, AMOLED-тема, очистка кэша.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -52,7 +53,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Настройки')),
+      appBar: AppBar(title: const NeoAppBarTitle('Настройки')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
@@ -79,7 +80,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   children: [
                     const Expanded(
                       child: Text(
-                        'Размер шрифта сообщений',
+                        'Размер шрифта',
                         style: TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -108,22 +109,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const Text(
-                  'Пример сообщения в чате',
+                  'Пример текста',
                   style: TextStyle(color: muted, fontSize: 12),
                 ),
                 const SizedBox(height: 8),
                 ValueListenableBuilder<double>(
                   valueListenable: AppSettings.chatFontSize,
-                  builder: (_, size, __) => Container(
+                  builder: (_, __, ___) => Container(
                     width: double.infinity,
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
                     decoration: BoxDecoration(
                       color: soft,
                       borderRadius: BorderRadius.circular(16),
                     ),
-                    child: Text(
+                    child: const Text(
                       'Привет! Так выглядит текст сообщения.',
-                      style: TextStyle(fontSize: size, height: 1.35),
+                      style: TextStyle(
+                        fontSize: AppSettings.baseFontSize,
+                        height: 1.35,
+                      ),
                     ),
                   ),
                 ),

@@ -9,10 +9,14 @@ import '../api.dart';
 import '../app_info.dart';
 import '../outbox.dart';
 import '../realtime.dart';
+import '../settings.dart';
 import '../updates.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/app_text_scale.dart';
 import '../widgets/post_card.dart';
+import '../widgets/profile_posts.dart';
+import '../widgets/top_notice.dart';
 import '../widgets/update_ui.dart';
 import 'chat_screen.dart';
 import 'circles_screen.dart';
@@ -107,6 +111,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _inboxNick = '';
   String _lastNotificationKey = '';
   DateTime _lastNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
+  OverlayEntry? _messageNotice;
 
   String _sadMonthLabel() {
     final month = DateTime.now().month;
@@ -155,6 +160,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _monthTimer?.cancel();
     _outboxTimer?.cancel();
     _inboxUnsub?.call();
+    _removeMessageNotice();
     super.dispose();
   }
 
@@ -227,6 +233,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _removeMessageNotice() {
+    final entry = _messageNotice;
+    _messageNotice = null;
+    if (entry != null && entry.mounted) entry.remove();
+  }
+
   void _showMessageNotification({
     required String circleId,
     required String nick,
@@ -236,50 +248,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool? personal,
     String dialogTitle = '',
   }) {
-    final messenger = neoMessengerKey.currentState;
-    if (messenger == null) return;
+    final overlay = Overlay.maybeOf(context, rootOverlay: true);
+    if (overlay == null) return;
     final who = nick.isNotEmpty
         ? (name.isNotEmpty ? '$name (@$nick)' : '@$nick')
         : (name.isNotEmpty ? name : 'Новое сообщение');
-    messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(
-      SnackBar(
-        duration: const Duration(seconds: 5),
-        behavior: SnackBarBehavior.floating,
-        content: Row(
-          children: [
-            const Icon(Icons.chat_bubble_outline_rounded, size: 18),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    who,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 12,
-                    ),
-                  ),
-                  Text(
-                    body.isEmpty ? 'Пришло новое сообщение' : body,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        action: circleId.isEmpty
+    final preview = body.isEmpty ? 'Пришло новое сообщение' : body;
+    _removeMessageNotice();
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (_) => TopNotice(
+        overline: 'Новое сообщение',
+        title: who,
+        body: preview,
+        avatarLabel: name.isNotEmpty ? name : (nick.isNotEmpty ? nick : '?'),
+        avatarUrl: avatar,
+        actionLabel: circleId.isEmpty ? null : 'Открыть',
+        onAction: circleId.isEmpty
             ? null
-            : SnackBarAction(
-                label: 'Открыть',
-                onPressed: () => _openChatFromNotification(
+            : () => _openChatFromNotification(
                   circleId: circleId,
                   nick: nick,
                   name: name,
@@ -287,9 +274,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   personal: personal,
                   dialogTitle: dialogTitle,
                 ),
-              ),
+        onClosed: () {
+          if (_messageNotice == entry) {
+            _messageNotice = null;
+          }
+          if (entry.mounted) entry.remove();
+        },
       ),
     );
+    _messageNotice = entry;
+    overlay.insert(entry);
   }
 
   void _openChatFromNotification({
@@ -300,7 +294,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     bool? personal,
     String dialogTitle = '',
   }) {
-    if (neoActiveChatId.value == circleId) return;
+    if (!mounted || neoActiveChatId.value == circleId) return;
     final isPersonal = personal ?? (nick.isNotEmpty || name.isNotEmpty);
     final title = dialogTitle.isNotEmpty
         ? dialogTitle
@@ -705,34 +699,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
-          children: [
-            Text(
-              'neo.',
-              style: GoogleFonts.manrope(
-                fontWeight: FontWeight.w900,
-                fontSize: 29,
-                letterSpacing: -2.5,
-              ),
-            ),
-            const SizedBox(width: 9),
-            Flexible(
-              child: Text(
-                _sadMonthLabel(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+        title: NeoFullTextScale(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                'neo.',
                 style: GoogleFonts.manrope(
-                  fontWeight: FontWeight.w700,
-                  fontSize: 15,
-                  color: muted,
-                  letterSpacing: 0.1,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 29,
+                  letterSpacing: -2.5,
                 ),
               ),
-            ),
-          ],
+              const SizedBox(width: 9),
+              Flexible(
+                child: Text(
+                  _sadMonthLabel(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.manrope(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                    color: muted,
+                    letterSpacing: 0.1,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           IconButton(
@@ -784,9 +780,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _profile(),
         ],
       ),
-      floatingActionButton: tab == 0
+      floatingActionButton: tab == 0 || tab == 4
           ? FloatingActionButton(
               onPressed: _composePost,
+              tooltip: 'Новая публикация',
               backgroundColor: Colors.white,
               foregroundColor: Colors.black,
               child: const Icon(Icons.add_rounded),
@@ -794,59 +791,122 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           : tab == 1
               ? FloatingActionButton(
                   onPressed: _composeSecret,
+                  tooltip: 'Новый секрет',
                   backgroundColor: Colors.white,
                   foregroundColor: Colors.black,
                   child: const Icon(Icons.lock_outline_rounded),
                 )
               : null,
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: const Color(0xFF111111),
-        indicatorColor: Colors.white12,
-        selectedIndex: tab,
-        onDestinationSelected: (v) {
-          setState(() => tab = v);
-          if (v == 1) secretsKey.currentState?.reload();
-          if (v == 2) _loadEvents();
-          if (v == 4) {
+      bottomNavigationBar: _neoBottomNav(),
+    );
+  }
+
+  /// Собственная нижняя панель вместо NavigationBar: Material ограничивает
+  /// масштаб её подписей (1.3), а здесь шрифт меняется как во всём приложении.
+  Widget _neoBottomNav() {
+    final hasUnread = events.any(notificationUnread);
+    return Material(
+      color: const Color(0xFF111111),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+          child: Row(
+            children: [
+              _navItem(
+                0,
+                'Лента',
+                const Icon(Icons.dynamic_feed_outlined),
+                const Icon(Icons.dynamic_feed),
+              ),
+              _navItem(
+                1,
+                'Секреты',
+                const Icon(Icons.lock_outline),
+                const Icon(Icons.lock),
+              ),
+              _navItem(
+                2,
+                'События',
+                Badge(
+                  isLabelVisible: hasUnread,
+                  smallSize: 8,
+                  child: const Icon(Icons.notifications_none),
+                ),
+                Badge(
+                  isLabelVisible: hasUnread,
+                  smallSize: 8,
+                  child: const Icon(Icons.notifications),
+                ),
+              ),
+              _navItem(
+                3,
+                'Кружки',
+                const Icon(Icons.forum_outlined),
+                const Icon(Icons.forum),
+              ),
+              _navItem(
+                4,
+                'Профиль',
+                const Icon(Icons.person_outline),
+                const Icon(Icons.person),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _navItem(int index, String label, Widget icon, Widget selectedIcon) {
+    final selected = tab == index;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          setState(() => tab = index);
+          if (index == 1) secretsKey.currentState?.reload();
+          if (index == 2) _loadEvents();
+          if (index == 4) {
             if (!loadingProfilePosts) _loadProfilePosts(reset: true);
             if (!loadingProfileReposts) _loadProfileReposts(reset: true);
           }
         },
-        destinations: [
-          const NavigationDestination(
-            icon: Icon(Icons.dynamic_feed_outlined),
-            selectedIcon: Icon(Icons.dynamic_feed),
-            label: 'Лента',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                decoration: BoxDecoration(
+                  color: selected ? Colors.white12 : Colors.transparent,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: IconTheme(
+                  data: IconThemeData(
+                    color: selected ? Colors.white : muted,
+                    size: 24,
+                  ),
+                  child: selected ? selectedIcon : icon,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.15,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? Colors.white : muted,
+                ),
+              ),
+            ],
           ),
-          const NavigationDestination(
-            icon: Icon(Icons.lock_outline),
-            selectedIcon: Icon(Icons.lock),
-            label: 'Секреты',
-          ),
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: events.any(notificationUnread),
-              smallSize: 8,
-              child: const Icon(Icons.notifications_none),
-            ),
-            selectedIcon: Badge(
-              isLabelVisible: events.any(notificationUnread),
-              smallSize: 8,
-              child: const Icon(Icons.notifications),
-            ),
-            label: 'События',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.forum_outlined),
-            selectedIcon: Icon(Icons.forum),
-            label: 'Кружки',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            selectedIcon: Icon(Icons.person),
-            label: 'Профиль',
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -1344,52 +1404,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             icon: const Icon(Icons.edit_outlined),
             label: const Text('Редактировать профиль'),
           ),
-          if (id != null) ...[
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () =>
-                        _openUserList(title: 'Подписчики', followers: true),
-                    icon: const Icon(Icons.people_outline, size: 18),
-                    label: Text(
-                      followers == null
-                          ? 'Подписчики'
-                          : 'Подписчики (${followers is List ? followers.length : followers})',
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () =>
-                        _openUserList(title: 'Подписки', followers: false),
-                    icon: const Icon(Icons.person_add_alt_outlined, size: 18),
-                    label: Text(
-                      following == null
-                          ? 'Подписки'
-                          : 'Подписки (${following is List ? following.length : following})',
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
           const SizedBox(height: 26),
-          const Text(
-            'Мои публикации',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+          const Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Мои публикации',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                ),
+              ),
+              PostsViewToggle(),
+            ],
           ),
-          const SizedBox(height: 8),
-          ..._profilePostsWidgets(),
+          const SizedBox(height: 10),
+          ValueListenableBuilder<bool>(
+            valueListenable: AppSettings.profilePostsGrid,
+            builder: (context, grid, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _profilePostsWidgets(grid),
+            ),
+          ),
           const SizedBox(height: 20),
           const Text(
             'Репосты',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
           ),
-          const SizedBox(height: 8),
-          ..._profileRepostsWidgets(),
+          const SizedBox(height: 10),
+          ValueListenableBuilder<bool>(
+            valueListenable: AppSettings.profilePostsGrid,
+            builder: (context, grid, _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: _profileRepostsWidgets(grid),
+            ),
+          ),
           const SizedBox(height: 22),
           OutlinedButton.icon(
             onPressed: () => _push(
@@ -1431,7 +1478,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  List<Widget> _profilePostsWidgets() {
+  List<Widget> _profilePostsWidgets(bool grid) {
     final out = <Widget>[];
     if (loadingProfilePosts && profilePosts.isEmpty) {
       return const [
@@ -1483,6 +1530,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ));
     }
+    if (grid) {
+      if (profilePosts.isNotEmpty) {
+        out.add(ProfilePostsGrid(
+          posts: profilePosts,
+          keyPrefix: 'my-profile-grid',
+          myId: myId,
+        ));
+      }
+      if (hasMoreProfilePosts) {
+        out.add(Center(
+          child: TextButton(
+            onPressed:
+                loadingMoreProfilePosts ? null : () => _loadProfilePosts(),
+            child: Text(loadingMoreProfilePosts ? 'Загружаем…' : 'Показать ещё'),
+          ),
+        ));
+      }
+      return out;
+    }
     for (final p in profilePosts) {
       final recordKey = postRecordKey(p);
       out.add(PostCard(
@@ -1513,7 +1579,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return out;
   }
 
-  List<Widget> _profileRepostsWidgets() {
+  List<Widget> _profileRepostsWidgets(bool grid) {
     final out = <Widget>[];
     if (loadingProfileReposts && profileReposts.isEmpty) {
       return const [
@@ -1564,6 +1630,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
         ),
       ));
+    }
+    if (grid) {
+      if (profileReposts.isNotEmpty) {
+        out.add(ProfilePostsGrid(
+          posts: profileReposts,
+          keyPrefix: 'my-repost-grid',
+          myId: myId,
+        ));
+      }
+      if (hasMoreProfileReposts) {
+        out.add(Center(
+          child: TextButton(
+            onPressed: loadingMoreProfileReposts
+                ? null
+                : () => _loadProfileReposts(),
+            child: Text(
+                loadingMoreProfileReposts ? 'Загружаем…' : 'Показать ещё'),
+          ),
+        ));
+      }
+      return out;
     }
     for (final p in profileReposts) {
       final recordKey = postRecordKey(p);

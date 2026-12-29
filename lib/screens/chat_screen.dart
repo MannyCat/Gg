@@ -21,6 +21,7 @@ import '../vk_video.dart';
 import '../widgets/audio_message.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/app_text_scale.dart';
 import '../widgets/post_card.dart';
 import '../widgets/reaction_image.dart';
 import '../widgets/video_view.dart';
@@ -1950,7 +1951,9 @@ class _ChatScreenState extends State<ChatScreen> {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: _searchMode ? 0 : null,
-        title: _searchMode ? _searchField() : _appBarTitle(),
+        title: NeoFullTextScale(
+          child: _searchMode ? _searchField() : _appBarTitle(),
+        ),
         actions: _searchMode
             ? _searchActions()
             : [
@@ -2544,7 +2547,9 @@ class _ChatScreenState extends State<ChatScreen> {
                     color: fg,
                     height: 1.38,
                     letterSpacing: 0.05,
-                    fontSize: AppSettings.chatFontSize.value,
+                    // Масштаб задаётся глобально в MaterialApp.builder,
+                    // поэтому здесь базовый размер, а не значение настройки.
+                    fontSize: AppSettings.baseFontSize,
                   ),
                 ),
               ),

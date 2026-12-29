@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../api.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/app_text_scale.dart';
 import 'comments_sheet.dart';
 
 /// Вкладка «Секреты»: GET /secrets с фильтрами «Не все», «Все», «Сохранённые».
@@ -1024,7 +1025,7 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Секрет'),
+        title: const NeoAppBarTitle('Секрет'),
         actions: [
           IconButton(
             onPressed: loading ? null : _load,
@@ -1142,7 +1143,7 @@ class _ComposeSecretScreenState extends State<ComposeSecretScreen> {
     final length = textController.text.trim().length;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Новый секрет'),
+        title: const NeoAppBarTitle('Новый секрет'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 10),

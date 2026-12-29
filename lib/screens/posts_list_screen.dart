@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/app_text_scale.dart';
 import '../widgets/post_card.dart';
 
 /// Универсальный список публикаций (профиль, закладки, кружок).
@@ -147,7 +148,7 @@ class _PostsListScreenState extends State<PostsListScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title),
+        title: NeoAppBarTitle(widget.title),
         actions: [
           IconButton(
             onPressed: loading ? null : () => _load(reset: true),

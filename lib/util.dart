@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'widgets/app_text_scale.dart';
+
 /// Цвета темы. Меняются в рантайме при включении AMOLED-темы
 /// (см. [applyNeoTheme]), поэтому это обычные переменные, а не `const`.
 Color ink = const Color(0xFF090909);
@@ -128,9 +130,16 @@ Widget avatar(String label,
     backgroundColor: Colors.white12,
     foregroundImage: u == null ? null : NetworkImage(u),
     onForegroundImageError: u == null ? null : (_, __) {},
-    child: Text(
-      initial(label),
-      style: TextStyle(fontSize: fontSize ?? radius * 0.8),
+    // CircleAvatar сам отключает масштаб текста; возвращаем общий размер
+    // шрифта Neo и вписываем инициал в круг, чтобы он не вылезал.
+    child: NeoFullTextScale(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          initial(label),
+          style: TextStyle(fontSize: fontSize ?? radius * 0.8),
+        ),
+      ),
     ),
   );
 }

@@ -8,6 +8,7 @@ import '../util.dart';
 import '../vk_video.dart';
 import 'image_viewer.dart';
 import 'app_spinner.dart';
+import 'app_text_scale.dart';
 import 'video_view.dart';
 
 class PostCard extends StatefulWidget {
@@ -958,7 +959,7 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Публикация'),
+        title: const NeoAppBarTitle('Публикация'),
         actions: [
           IconButton(
             onPressed: loading ? null : _load,

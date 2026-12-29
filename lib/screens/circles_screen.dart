@@ -8,6 +8,7 @@ import '../api.dart';
 import '../realtime.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/app_text_scale.dart';
 import 'chat_screen.dart';
 import 'profile_screen.dart';
 
@@ -1007,7 +1008,7 @@ class _CircleScreenState extends State<CircleScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text(c == null ? 'Кружок' : _circleTitle(c)),
+        title: NeoAppBarTitle(c == null ? 'Кружок' : _circleTitle(c)),
         actions: [
           IconButton(
             onPressed: loading ? null : _load,
@@ -1443,7 +1444,7 @@ class _CircleEditScreenState extends State<CircleEditScreen> {
     final editing = widget.circleId != null;
     return Scaffold(
       appBar: AppBar(
-        title: Text(editing ? 'Редактировать кружок' : 'Новый кружок'),
+        title: NeoAppBarTitle(editing ? 'Редактировать кружок' : 'Новый кружок'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 10),

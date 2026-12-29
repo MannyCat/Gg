@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../util.dart';
+import '../widgets/app_text_scale.dart';
 import '../widgets/post_card.dart';
 import 'profile_screen.dart';
 import 'secrets_screen.dart';
@@ -119,7 +120,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget build(BuildContext context) {
     final hasResults = people.isNotEmpty || posts.isNotEmpty || secrets.isNotEmpty;
     return Scaffold(
-      appBar: AppBar(title: const Text('Поиск')),
+      appBar: AppBar(title: const NeoAppBarTitle('Поиск')),
       body: Column(
         children: [
           Padding(

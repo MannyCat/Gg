@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../settings.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/app_text_scale.dart';
 import '../widgets/post_card.dart';
+import '../widgets/profile_posts.dart';
 import 'chat_screen.dart';
 
 /// Профиль другого пользователя: подписка, закладка, блокировка, чат,
@@ -352,7 +355,7 @@ class _PublicProfileState extends State<PublicProfile> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text('@${widget.nickname}'),
+        title: NeoAppBarTitle('@${widget.nickname}'),
         actions: [
           IconButton(
             onPressed: loading ? null : _load,
@@ -565,34 +568,6 @@ class _PublicProfileState extends State<PublicProfile> {
               ),
             ],
           ],
-          if (id != null) ...[
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => _openUserList(
-                      title: 'Подписчики',
-                      userId: id,
-                      followers: true,
-                    ),
-                    child: const Text('Подписчики'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => _openUserList(
-                      title: 'Подписки',
-                      userId: id,
-                      followers: false,
-                    ),
-                    child: const Text('Подписки'),
-                  ),
-                ),
-              ],
-            ),
-          ],
           if (poem.isNotEmpty && text(poem, ['poem']).isNotEmpty) ...[
             const SizedBox(height: 24),
             Container(
@@ -637,17 +612,25 @@ class _PublicProfileState extends State<PublicProfile> {
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
+                const SizedBox(width: 8),
+                const PostsViewToggle(),
               ],
             ),
             const SizedBox(height: 10),
-            ..._postsWidgets(),
+            ValueListenableBuilder<bool>(
+              valueListenable: AppSettings.profilePostsGrid,
+              builder: (context, grid, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _postsWidgets(grid),
+              ),
+            ),
           ],
         ],
       ),
     );
   }
 
-  List<Widget> _postsWidgets() {
+  List<Widget> _postsWidgets(bool grid) {
     final out = <Widget>[];
     if (loadingPosts && posts.isEmpty) {
       return const [
@@ -689,6 +672,22 @@ class _PublicProfileState extends State<PublicProfile> {
           child: Text('Публикаций пока нет.', style: TextStyle(color: muted)),
         ),
       ];
+    }
+    if (grid) {
+      out.add(ProfilePostsGrid(
+        posts: posts,
+        keyPrefix: 'profile-grid',
+        myId: myId,
+      ));
+      if (hasMorePosts) {
+        out.add(Center(
+          child: TextButton(
+            onPressed: loadingMorePosts ? null : () => _loadPosts(),
+            child: Text(loadingMorePosts ? 'Загружаем…' : 'Показать ещё'),
+          ),
+        ));
+      }
+      return out;
     }
     for (final p in posts) {
       final recordKey = postRecordKey(p);
@@ -1006,7 +1005,7 @@ class _UserListScreenState extends State<UserListScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title),
+        title: NeoAppBarTitle(widget.title),
         actions: [
           IconButton(
             onPressed: loading ? null : _load,

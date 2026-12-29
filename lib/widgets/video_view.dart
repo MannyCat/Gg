@@ -5,6 +5,7 @@ import 'package:video_player/video_player.dart';
 import '../media_saver.dart';
 import '../util.dart';
 import '../vk_video.dart';
+import 'app_text_scale.dart';
 
 /// Воспроизводимый видеоблок: понимает прямые MP4-ссылки и страницы VK.
 ///
@@ -541,10 +542,8 @@ class _FullscreenVideoPage extends StatelessWidget {
       appBar: AppBar(
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
-        title: Text(
+        title: NeoAppBarTitle(
           (title ?? source.title ?? 'Видео').trim(),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
         ),
         actions: [

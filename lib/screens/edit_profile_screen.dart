@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../util.dart';
+import '../widgets/app_text_scale.dart';
 
 /// Редактирование своего профиля: PUT /users/self (поля в query).
 /// Закрывается с результатом true, если профиль сохранён.
@@ -123,7 +124,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('Редактировать профиль')),
+        appBar: AppBar(title: const NeoAppBarTitle('Редактировать профиль')),
         body: ListView(
           padding: const EdgeInsets.all(20),
           children: [

@@ -8,6 +8,7 @@ import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'settings.dart';
 import 'util.dart';
+import 'widgets/app_text_scale.dart';
 import 'widgets/neo_loader.dart';
 
 Future<void> main() async {
@@ -54,6 +55,9 @@ class NeoApp extends StatelessWidget {
               surfaceTintColor: Colors.transparent,
             ),
           ),
+          // Единый размер шрифта для всего приложения: настройка из
+          // «Настроек» умножается на системный масштаб шрифта.
+          builder: neoAppTextScaleBuilder,
           home: const Gate(),
         ),
       ),
