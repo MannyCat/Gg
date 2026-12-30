@@ -1,8 +1,8 @@
-﻿# Grustnogram Neo 0.14.2 (готовится к публикации)
+﻿# Grustnogram Neo 0.14.2
 
 Неофициальный независимый Android-клиент Grustnogram на Flutter. Это отдельный нативный интерфейс, не WebView.
 
-Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний опубликованный релиз: [Grustnogram Neo 0.14.1](https://github.com/MannyCat/Gg/releases/tag/v0.14.1) (29 декабря 2026 года). Версия 0.14.2 ещё не опубликована: новые изменения накапливаются в ней до выхода релиза.
+Репозиторий проекта: [MannyCat/Gg](https://github.com/MannyCat/Gg). Последний опубликованный релиз: [Grustnogram Neo 0.14.2](https://github.com/MannyCat/Gg/releases/tag/v0.14.2) (30 декабря 2026 года).
 
 ## Что нового в 0.14.2
 
