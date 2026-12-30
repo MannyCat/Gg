@@ -89,23 +89,30 @@ class _GateState extends State<Gate> {
   }
 
   Future<void> _check() async {
+    var hasToken = false;
     try {
-      if (await Api.hasToken()) {
+      hasToken = await Api.hasToken();
+    } catch (_) {
+      // Хранилище недоступно или повреждено — считаем, что входа нет.
+      hasToken = false;
+    }
+    if (hasToken) {
+      try {
         await Api.me();
         signed = true;
-      }
-    } on ApiException catch (e) {
-      // Разлогиниваем только при явном отказе в авторизации (код 4 / 401 / 403).
-      // Ошибки сервера, 404 и прочие 4xx не повод стирать сессию.
-      if (e.isAuth) {
-        await Api.logout(remote: false);
-        signed = false;
-      } else {
+      } on ApiException catch (e) {
+        // Разлогиниваем только при явном отказе в авторизации (код 4 / 401 / 403).
+        // Ошибки сервера, 404 и прочие 4xx не повод стирать сессию.
+        if (e.isAuth) {
+          await Api.logout(remote: false);
+          signed = false;
+        } else {
+          signed = true;
+        }
+      } catch (_) {
+        // Нет сети или таймаут: сессию сохраняем, ошибки покажет лента.
         signed = true;
       }
-    } catch (_) {
-      // Нет сети или таймаут: сессию сохраняем, ошибки покажет лента.
-      signed = true;
     }
     if (signed) {
       // Подключаем realtime-канал заранее, чтобы к открытию чата он уже был готов.

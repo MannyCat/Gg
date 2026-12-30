@@ -1,7 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-
+import 'secure_store.dart';
 import 'vk_stickers.dart';
 
 /// Вид стикера: картинка VK или стикер-реакция сайта.
@@ -33,8 +32,6 @@ const _legacyRecentKey = 'vk_recent_stickers';
 const _vkUrlMapKey = 'neo_vk_sticker_urls_v1';
 const _recentMax = 24;
 const _urlMapMax = 120;
-
-final _stickerStorage = FlutterSecureStorage();
 
 /// Разбирает один токен недавнего стикера.
 ///
@@ -97,20 +94,17 @@ List<StickerRef> mergeRecentStickers(
 /// Если новый ключ ещё пуст, переносит старый список ID VK.
 Future<List<StickerRef>> recentStickers() async {
   try {
-    final raw = await _stickerStorage.read(key: _recentKey);
+    final raw = await SecureStore.read(_recentKey);
     final list = decodeRecentStickers(raw);
     if (list.isNotEmpty) return list;
-    final legacyRaw = await _stickerStorage.read(key: _legacyRecentKey);
+    final legacyRaw = await SecureStore.read(_legacyRecentKey);
     final legacy = decodeRecentStickers(legacyRaw)
         .where((item) => item.kind == StickerKind.vk)
         .toList();
     if (legacy.isNotEmpty) {
       try {
-        await _stickerStorage.write(
-          key: _recentKey,
-          value: encodeRecentStickers(legacy),
-        );
-        await _stickerStorage.delete(key: _legacyRecentKey);
+        await SecureStore.write(_recentKey, encodeRecentStickers(legacy));
+        await SecureStore.delete(_legacyRecentKey);
       } catch (_) {
         // Перенос не критичен: список всё равно уже прочитан.
       }
@@ -127,10 +121,7 @@ Future<void> rememberSticker(StickerRef item) async {
   try {
     final current = await recentStickers();
     final next = mergeRecentStickers(current, item);
-    await _stickerStorage.write(
-      key: _recentKey,
-      value: encodeRecentStickers(next),
-    );
+    await SecureStore.write(_recentKey, encodeRecentStickers(next));
   } catch (_) {
     // История недавних — удобство, а не критичная функция.
   }
@@ -139,8 +130,8 @@ Future<void> rememberSticker(StickerRef item) async {
 /// Очищает список недавних стикеров.
 Future<void> clearRecentStickers() async {
   try {
-    await _stickerStorage.delete(key: _recentKey);
-    await _stickerStorage.delete(key: _legacyRecentKey);
+    await SecureStore.delete(_recentKey);
+    await SecureStore.delete(_legacyRecentKey);
   } catch (_) {}
 }
 
@@ -174,7 +165,7 @@ String encodeVkStickerUrls(Map<String, int> map, {int max = _urlMapMax}) {
 /// Загружает сохранённые ссылки на отправленные стикеры VK.
 Future<Map<String, int>> loadVkStickerUrls() async {
   try {
-    final raw = await _stickerStorage.read(key: _vkUrlMapKey);
+    final raw = await SecureStore.read(_vkUrlMapKey);
     return decodeVkStickerUrls(raw);
   } catch (_) {
     return {};
@@ -186,14 +177,11 @@ Future<void> rememberVkStickerUrl(String url, int id) async {
   final key = url.trim();
   if (key.isEmpty || id <= 0) return;
   try {
-    final raw = await _stickerStorage.read(key: _vkUrlMapKey);
+    final raw = await SecureStore.read(_vkUrlMapKey);
     final map = decodeVkStickerUrls(raw);
     map.remove(key);
     map[key] = id;
-    await _stickerStorage.write(
-      key: _vkUrlMapKey,
-      value: encodeVkStickerUrls(map),
-    );
+    await SecureStore.write(_vkUrlMapKey, encodeVkStickerUrls(map));
   } catch (_) {}
 }
 

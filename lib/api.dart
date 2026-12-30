@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
+import 'secure_store.dart';
 import 'util.dart';
 
 /// Ошибка, которую вернул сервер или которая возникла при разборе ответа.
@@ -47,7 +47,6 @@ class Api {
   static const mediaMsg = '${mediaBase}cors_msg.php';
   static const mediaSound = '${mediaBase}cors_sound.php';
   static const site = 'https://grustnogram.ru';
-  static const storage = FlutterSecureStorage();
   static const _timeout = Duration(seconds: 30);
   static const _uploadTimeout = Duration(seconds: 90);
   static const _agent = 'GrustnogramNeo/0.7';
@@ -248,7 +247,7 @@ class Api {
     req.headers['accept'] = 'application/json';
     req.headers['user-agent'] = _agent;
     if (auth) {
-      final token = await storage.read(key: 'access_token');
+      final token = await SecureStore.read('access_token');
       if (token != null && token.isNotEmpty) {
         req.headers['access-token'] = token;
       }
@@ -325,7 +324,7 @@ class Api {
     req.headers['accept'] = 'application/json';
     req.headers['content-type'] = 'application/json; charset=utf-8';
     req.headers['user-agent'] = _agent;
-    final token = await storage.read(key: 'access_token');
+    final token = await SecureStore.read('access_token');
     if (token != null && token.isNotEmpty) req.headers['access-token'] = token;
     req.body = jsonEncode(body);
     final streamed = await req.send().timeout(_timeout);
@@ -361,7 +360,7 @@ class Api {
     Duration? timeout,
     void Function(int sent, int total)? onProgress,
   }) async {
-    final token = await storage.read(key: 'access_token');
+    final token = await SecureStore.read('access_token');
     if (token == null || token.isEmpty) {
       throw ApiException('Сессия завершена. Войдите снова.',
           status: 401, unauthorized: true);
@@ -594,7 +593,7 @@ class Api {
   // ---------- сессия и служебное ----------
 
   static Future<bool> hasToken() async =>
-      (await storage.read(key: 'access_token'))?.isNotEmpty == true;
+      (await SecureStore.read('access_token'))?.isNotEmpty == true;
 
   static Future<void> login(String email, String password) async {
     final response = await _call(
@@ -614,7 +613,7 @@ class Api {
         (status != null && status.toString() != '1')) {
       throw ApiException('Сервер не вернул токен авторизации.');
     }
-    await storage.write(key: 'access_token', value: token.trim());
+    await SecureStore.write('access_token', token.trim());
   }
 
   /// Регистрация нового аккаунта: POST /users.
@@ -644,7 +643,7 @@ class Api {
     if (token is String &&
         token.trim().isNotEmpty &&
         token.trim().toLowerCase() != 'null') {
-      await storage.write(key: 'access_token', value: token.trim());
+      await SecureStore.write('access_token', token.trim());
     }
     return data;
   }
@@ -671,13 +670,13 @@ class Api {
         // Даже если сервер недоступен, локальную сессию завершаем.
       }
     }
-    await storage.delete(key: 'access_token');
+    await SecureStore.delete('access_token');
   }
 
-  static Future<void> clearToken() => storage.delete(key: 'access_token');
+  static Future<void> clearToken() => SecureStore.delete('access_token');
 
   /// Текущий access-токен (для realtime-авторизации Pusher).
-  static Future<String?> token() => storage.read(key: 'access_token');
+  static Future<String?> token() => SecureStore.read('access_token');
 
   /// Достаёт код активации из строки: поддерживает и просто код,
   /// и полную ссылку из письма вида `https://grustnogram.ru/access/email/<код>`.
@@ -712,7 +711,7 @@ class Api {
     if (token is String &&
         token.trim().isNotEmpty &&
         token.trim().toLowerCase() != 'null') {
-      await storage.write(key: 'access_token', value: token.trim());
+      await SecureStore.write('access_token', token.trim());
       return true;
     }
     return false;
