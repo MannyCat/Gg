@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../realtime.dart';
+import '../settings.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
@@ -323,6 +324,19 @@ class _CirclesTabState extends State<CirclesTab> {
   Future<void> _dialogAction(Map<String, dynamic> d, String action) async {
     final id = text(d, ['id']);
     if (id.isEmpty) return;
+    if (action == 'mute') {
+      final wasMuted = AppSettings.isChatMuted(id);
+      await AppSettings.setChatMuted(id, !wasMuted);
+      if (mounted) {
+        snack(
+          context,
+          !wasMuted
+              ? 'Уведомления для беседы отключены.'
+              : 'Уведомления для беседы включены.',
+        );
+      }
+      return;
+    }
     if (action == 'info') {
       await _openCircle(d);
       return;
@@ -410,118 +424,146 @@ class _CirclesTabState extends State<CirclesTab> {
                 ),
             ],
           );
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: panel,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: ListTile(
-        leading: GestureDetector(
-          onTap: personal && nick.isNotEmpty
-              ? () => _openProfile(nick)
-              : null,
-          child: _avatarOnline(title, url: peerAvatar, online: online > 0),
-        ),
-        title: Row(
-          children: [
-            if (pinned)
-              const Padding(
-                padding: EdgeInsets.only(right: 4),
-                child: Icon(Icons.push_pin_rounded, size: 13, color: muted),
-              ),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
+    return ValueListenableBuilder<Set<String>>(
+      valueListenable: AppSettings.mutedChats,
+      builder: (context, mutedSet, _) {
+        final chatMuted = mutedSet.contains(id);
+        return Container(
+          margin: const EdgeInsets.only(bottom: 10),
+          decoration: BoxDecoration(
+            color: panel,
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: ListTile(
+            leading: GestureDetector(
+              onTap: personal && nick.isNotEmpty
+                  ? () => _openProfile(nick)
+                  : null,
+              child: _avatarOnline(title, url: peerAvatar, online: online > 0),
             ),
-          ],
-        ),
-        subtitle: subtitle,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.end,
+            title: Row(
               children: [
-                if (when != null)
-                  Text(timeAgo(when),
-                      style:
-                          const TextStyle(color: Colors.white38, fontSize: 10)),
-                if (unread > 0)
-                  Container(
-                    margin: const EdgeInsets.only(top: 4),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      unread > 99 ? '99+' : '$unread',
-                      style: const TextStyle(
-                        color: Colors.black,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
+                if (pinned)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child:
+                        Icon(Icons.push_pin_rounded, size: 13, color: muted),
+                  ),
+                if (chatMuted)
+                  const Padding(
+                    padding: EdgeInsets.only(right: 4),
+                    child: Tooltip(
+                      message: 'Уведомления отключены',
+                      child: Icon(
+                        Icons.notifications_off_outlined,
+                        size: 14,
+                        color: muted,
                       ),
                     ),
                   ),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
               ],
             ),
-            if (!personal)
-              PopupMenuButton<String>(
-                padding: EdgeInsets.zero,
-                iconSize: 18,
-                tooltip: 'Действия с беседой',
-                color: panel,
-                onSelected: (value) => _dialogAction(d, value),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(
-                    value: 'info',
-                    child: Text('Информация о беседе'),
-                  ),
-                  const PopupMenuItem(
-                    value: 'members',
-                    child: Text('Участники'),
-                  ),
-                  if (owner)
-                    const PopupMenuItem(
-                      value: 'edit',
-                      child: Text('Редактировать беседу'),
+            subtitle: subtitle,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (when != null)
+                      Text(timeAgo(when),
+                          style: const TextStyle(
+                              color: Colors.white38, fontSize: 10)),
+                    if (unread > 0)
+                      Container(
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          unread > 99 ? '99+' : '$unread',
+                          style: const TextStyle(
+                            color: Colors.black,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                PopupMenuButton<String>(
+                  padding: EdgeInsets.zero,
+                  iconSize: 18,
+                  tooltip: 'Действия с беседой',
+                  color: panel,
+                  onSelected: (value) => _dialogAction(d, value),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'mute',
+                      child: Text(
+                        chatMuted
+                            ? 'Включить уведомления'
+                            : 'Отключить уведомления',
+                      ),
                     ),
-                ],
-                icon: const Icon(Icons.more_vert_rounded, color: muted),
-              ),
-          ],
-        ),
-        onTap: id.isEmpty
-            ? null
-            : () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => ChatScreen(
-                      circleId: id,
-                      title: title,
-                      peerNickname: personal ? nick : null,
-                      peerName: personal ? title : null,
-                      peerAvatar: personal ? peerAvatar : null,
-                      circleChat: !personal,
-                      onlineLabel: onlineLabel,
-                      onOpenCircle: personal ? null : () => _openCircle(d),
-                    ),
-                  ),
-                );
-                if (mounted) _load(reset: true);
-              },
-      ),
+                    if (!personal) ...[
+                      const PopupMenuItem(
+                        value: 'info',
+                        child: Text('Информация о беседе'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'members',
+                        child: Text('Участники'),
+                      ),
+                      if (owner)
+                        const PopupMenuItem(
+                          value: 'edit',
+                          child: Text('Редактировать беседу'),
+                        ),
+                    ],
+                  ],
+                  icon: const Icon(Icons.more_vert_rounded, color: muted),
+                ),
+              ],
+            ),
+            onTap: id.isEmpty
+                ? null
+                : () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ChatScreen(
+                          circleId: id,
+                          title: title,
+                          peerNickname: personal ? nick : null,
+                          peerName: personal ? title : null,
+                          peerAvatar: personal ? peerAvatar : null,
+                          circleChat: !personal,
+                          onlineLabel: onlineLabel,
+                          onOpenCircle: personal ? null : () => _openCircle(d),
+                        ),
+                      ),
+                    );
+                    if (mounted) _load(reset: true);
+                  },
+          ),
+        );
+      },
     );
   }
 

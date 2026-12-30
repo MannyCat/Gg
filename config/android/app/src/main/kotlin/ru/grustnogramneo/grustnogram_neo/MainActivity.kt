@@ -1,5 +1,6 @@
 package ru.grustnogramneo.grustnogram_neo
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -19,9 +20,14 @@ import java.io.File
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
+    private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingNotificationTap: Map<String, Any?>? = null
+
     companion object {
         private const val CHANNEL = "neo/updates"
         private const val SAVE_CHANNEL = "neo/save"
+        private const val NOTIFY_CHANNEL = "neo/notify"
+        private const val REQ_POST_NOTIFICATIONS = 7801
         private const val AUTHORITY_SUFFIX = ".neo.updates"
 
         // SHA-256 сертификата релизного ключа подписи (0.14.0+). Ключ хранится
@@ -47,6 +53,134 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        NeoNotify.createChannels(this)
+        extractNotificationTap(intent)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, NOTIFY_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "configure" -> {
+                        val muted = call.argument<List<String>>("muted") ?: emptyList()
+                        NeoNotify.configure(
+                            this,
+                            call.argument<String>("token") ?: "",
+                            call.argument<String>("userId") ?: "",
+                            call.argument<String>("nickname") ?: "",
+                            call.argument<Boolean>("enabled") ?: true,
+                            muted
+                        )
+                        result.success(true)
+                    }
+                    "setSeen" -> {
+                        val seen = call.argument<Map<String, String>>("seen") ?: emptyMap()
+                        NeoNotify.setSeen(this, seen)
+                        result.success(true)
+                    }
+                    "getSeen" -> result.success(NeoNotify.getSeen(this))
+                    "consumePendingTap" -> {
+                        val tap = pendingNotificationTap
+                        pendingNotificationTap = null
+                        result.success(tap)
+                    }
+                    "cancelNotification" -> {
+                        NeoNotify.cancelChat(this, call.argument<String>("chatId") ?: "")
+                        result.success(true)
+                    }
+                    "clear" -> {
+                        NeoNotify.clear(this)
+                        result.success(true)
+                    }
+                    "requestPermission" -> requestNotificationPermission(result)
+                    "openNotificationSettings" -> {
+                        try {
+                            val settings = Intent(
+                                Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                            ).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(settings)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    /// Запоминает данные чата из нажатого системного уведомления. Dart
+    /// забирает их при возобновлении приложения (или при запуске).
+    private fun extractNotificationTap(intent: Intent?) {
+        val chatId = intent?.getStringExtra("neo_chat_id") ?: return
+        if (chatId.isEmpty()) return
+        pendingNotificationTap = mapOf(
+            "circleId" to chatId,
+            "title" to (intent.getStringExtra("neo_chat_title") ?: ""),
+            "nick" to (intent.getStringExtra("neo_nick") ?: ""),
+            "name" to (intent.getStringExtra("neo_name") ?: ""),
+            "avatar" to (intent.getStringExtra("neo_avatar") ?: ""),
+            "personal" to (intent.getIntExtra("neo_personal", 0) == 1),
+            "dialogTitle" to (intent.getStringExtra("neo_dialog_title") ?: "")
+        )
+        intent.removeExtra("neo_chat_id")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractNotificationTap(intent)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Уходя в фон, запускаем фоновый опрос сообщений: пока активность
+        // ещё на переднем плане, Android разрешает старт foreground-службы.
+        NeoNotifyService.start(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // В приложении уведомления показывает сам Dart, фоновая служба не нужна.
+        NeoNotifyService.stop(this)
+    }
+
+    private fun requestNotificationPermission(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            result.success(NeoNotify.notificationsAllowed(this))
+            return
+        }
+        if (NeoNotify.notificationsAllowed(this)) {
+            result.success(true)
+            return
+        }
+        // Повторный запрос, пока открыт системный диалог: запоминаем
+        // последний колбэк, ответ придёт в onRequestPermissionsResult.
+        pendingPermissionResult = result
+        try {
+            requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQ_POST_NOTIFICATIONS
+            )
+        } catch (e: Exception) {
+            pendingPermissionResult = null
+            result.success(false)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            val callback = pendingPermissionResult
+            pendingPermissionResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            callback?.success(granted)
+        }
     }
 
     /// Сохраняет локальный файл в галерею (MediaStore на Android 10+).

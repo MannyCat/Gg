@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 
 import 'api.dart';
+import 'notifications.dart';
 import 'util.dart';
 
 /// Счётчик входящих событий личных сообщений — по нему список бесед
@@ -244,6 +245,9 @@ class Realtime {
         final msgId = text(map, ['id']);
         if (circleId.isNotEmpty && msgId.isNotEmpty) {
           _lastMsgIds[circleId] = msgId;
+          // Делимся с фоновой службой: это сообщение уже обработано в
+          // приложении, системное уведомление о нём не нужно.
+          NeoNotify.setSeen({circleId: msgId});
         }
       }
       data = map;
@@ -413,6 +417,16 @@ class Realtime {
     };
   }
 
+  /// Применяет id последних сообщений, которые уже показала фоновая служба,
+  /// чтобы после возврата в приложение не показывать уведомления повторно.
+  void mergeSeen(Map<String, String> ids) {
+    ids.forEach((circleId, msgId) {
+      if (circleId.isNotEmpty && msgId.isNotEmpty) {
+        _lastMsgIds[circleId] = msgId;
+      }
+    });
+  }
+
   /// Сообщает сервису, что приложение на переднем плане. В фоне опрос
   /// бесед останавливается, а при возврате сразу возобновляется.
   void setForeground(bool value) {
@@ -510,7 +524,15 @@ class Realtime {
           incoming.add(payload);
         }
       }
+      var seenChanged = false;
+      for (final entry in nextIds.entries) {
+        if (_lastMsgIds[entry.key] != entry.value) {
+          seenChanged = true;
+          break;
+        }
+      }
       _lastMsgIds.addAll(nextIds);
+      if (seenChanged) NeoNotify.setSeen(Map<String, String>.from(nextIds));
       _inboxInitialized = true;
       if (!wasInitialized) return;
       for (final payload in own) {

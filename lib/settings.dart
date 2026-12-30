@@ -21,6 +21,13 @@ class AppSettings {
   /// Вид записей в профиле: false — лентой, true — плитками.
   static final profilePostsGrid = ValueNotifier<bool>(false);
 
+  /// Общий выключатель уведомлений о новых сообщениях (и в приложении,
+  /// и системных push-уведомлений в фоне).
+  static final notificationsEnabled = ValueNotifier<bool>(true);
+
+  /// Беседы с отключёнными уведомлениями (id бесед).
+  static final mutedChats = ValueNotifier<Set<String>>(<String>{});
+
   static Future<void> load() async {
     final raw = await LocalStore.read(_key);
     if (raw is Map) {
@@ -30,8 +37,36 @@ class AppSettings {
         chatFontSize.value = size.toDouble().clamp(12, 22).toDouble();
       }
       profilePostsGrid.value = raw['profilePostsGrid'] == true;
+      notificationsEnabled.value = raw['notificationsEnabled'] != false;
+      final muted = raw['mutedChats'];
+      mutedChats.value = muted is List
+          ? muted
+              .map((e) => '$e')
+              .where((e) => e.isNotEmpty && e != '0')
+              .toSet()
+          : <String>{};
     }
     applyNeoTheme(amoled: amoled.value);
+  }
+
+  static bool isChatMuted(String chatId) =>
+      chatId.isNotEmpty && mutedChats.value.contains(chatId);
+
+  static Future<void> setNotificationsEnabled(bool value) async {
+    notificationsEnabled.value = value;
+    await _save();
+  }
+
+  static Future<void> setChatMuted(String chatId, bool muted) async {
+    if (chatId.isEmpty || chatId == '0') return;
+    final next = Set<String>.from(mutedChats.value);
+    if (muted) {
+      next.add(chatId);
+    } else {
+      next.remove(chatId);
+    }
+    mutedChats.value = next;
+    await _save();
   }
 
   static Future<void> setAmoled(bool value) async {
@@ -65,6 +100,8 @@ class AppSettings {
       'amoled': amoled.value,
       'chatFontSize': chatFontSize.value,
       'profilePostsGrid': profilePostsGrid.value,
+      'notificationsEnabled': notificationsEnabled.value,
+      'mutedChats': mutedChats.value.toList(),
     });
   }
 }

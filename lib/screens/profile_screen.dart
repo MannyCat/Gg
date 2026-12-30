@@ -5,6 +5,7 @@ import '../settings.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
+import '../widgets/auto_load_more.dart';
 import '../widgets/post_card.dart';
 import '../widgets/profile_posts.dart';
 import 'chat_screen.dart';
@@ -128,6 +129,10 @@ class _PublicProfileState extends State<PublicProfile> {
       if (reset) {
         setState(() => postsError = cleanError(e));
       } else {
+        setState(() {
+          hasMorePosts = false;
+          postsError = cleanError(e);
+        });
         snack(context, cleanError(e));
       }
     } finally {
@@ -398,234 +403,240 @@ class _PublicProfileState extends State<PublicProfile> {
 
     return RefreshIndicator(
       onRefresh: _load,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(22, 18, 22, 40),
-        children: [
-          if (error != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(error!,
-                  style: const TextStyle(
-                      color: Colors.orangeAccent, fontSize: 12)),
+      child: AutoLoadMore(
+        hasMore: hasMorePosts && postsError == null,
+        loading: loadingPosts || loadingMorePosts,
+        onLoadMore: () => _loadPosts(),
+        builder: (context, controller) => ListView(
+          controller: controller,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(22, 18, 22, 40),
+          children: [
+            if (error != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(error!,
+                    style: const TextStyle(
+                        color: Colors.orangeAccent, fontSize: 12)),
+              ),
+            Center(
+              child: avatar(name, radius: 46, fontSize: 30, url: avatarUrl(u)),
             ),
-          Center(
-            child: avatar(name, radius: 46, fontSize: 30, url: avatarUrl(u)),
-          ),
-          const SizedBox(height: 14),
-          Center(
-            child: Text(
-              name,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
-            ),
-          ),
-          Center(
-            child: Text('@$nick', style: const TextStyle(color: muted)),
-          ),
-          if (about.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text(
-              about,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, height: 1.5),
-            ),
-          ],
-          if (url.isNotEmpty) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 14),
             Center(
               child: Text(
-                url,
+                name,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.lightBlueAccent,
-                  fontSize: 12,
+                style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+              ),
+            ),
+            Center(
+              child: Text('@$nick', style: const TextStyle(color: muted)),
+            ),
+            if (about.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                about,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, height: 1.5),
+              ),
+            ],
+            if (url.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Center(
+                child: Text(
+                  url,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.lightBlueAccent,
+                    fontSize: 12,
+                  ),
                 ),
               ),
-            ),
-          ],
-          if (tags.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 8,
-              runSpacing: 4,
-              children: tags
-                  .map((t) => Text('#$t',
-                      style: const TextStyle(
-                          color: Colors.lightBlueAccent, fontSize: 12)))
-                  .toList(),
-            ),
-          ],
-          const SizedBox(height: 22),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              _statColumn(
-                'Подписчики',
-                _statValue(u, ['followers', 'followers_count']),
-                onTap: id == null
-                    ? null
-                    : () => _openUserList(
-                          title: 'Подписчики',
-                          userId: id,
-                          followers: true,
-                        ),
+            ],
+            if (tags.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: tags
+                    .map((t) => Text('#$t',
+                        style: const TextStyle(
+                            color: Colors.lightBlueAccent, fontSize: 12)))
+                    .toList(),
               ),
-              _statColumn('Подписки',
-                  _statValue(u, ['follow', 'follow_count', 'following_count']),
+            ],
+            const SizedBox(height: 22),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _statColumn(
+                  'Подписчики',
+                  _statValue(u, ['followers', 'followers_count']),
                   onTap: id == null
                       ? null
                       : () => _openUserList(
-                            title: 'Подписки',
+                            title: 'Подписчики',
                             userId: id,
-                            followers: false,
-                          )),
-              _statColumn(
-                  'Публикации', _statValue(u, ['posts_count', 'posts'])),
-            ],
-          ),
-          const SizedBox(height: 22),
-          if (!isMe) ...[
-            if (blocked)
-              SizedBox(
-                height: 50,
-                child: OutlinedButton.icon(
-                  onPressed: busy ? null : _toggleBlock,
-                  icon: const Icon(Icons.lock_open_rounded, size: 18),
-                  label: const Text('Разблокировать'),
+                            followers: true,
+                          ),
                 ),
-              )
-            else ...[
-              SizedBox(
-                height: 50,
-                child: FilledButton(
-                  onPressed: busy ? null : _toggleFollow,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: following ? Colors.white12 : Colors.white,
-                    foregroundColor: following ? Colors.white : Colors.black,
-                  ),
-                  child: Text(
-                    busy
-                        ? 'Подождите…'
-                        : following
-                            ? 'Отписаться'
-                            : 'Подписаться',
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              if (canWrite)
-                SizedBox(
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: _openChat,
-                    icon: const Icon(Icons.mail_outline_rounded, size: 18),
-                    label: Text(
-                      closed || inCircle ? 'Написать в кружке' : 'Написать',
-                    ),
-                  ),
-                ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: busy ? null : _toggleFavorite,
-                      icon: Icon(
-                        favorite
-                            ? Icons.bookmark_rounded
-                            : Icons.bookmark_border_rounded,
-                        size: 18,
-                      ),
-                      label: Text(favorite ? 'В закладках' : 'В закладки'),
-                    ),
-                  ),
-                  if (!owner) ...[
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: busy ? null : _toggleBlock,
-                        icon: const Icon(Icons.block_rounded, size: 18),
-                        label: const Text('Блокировать'),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-            if (!owner) ...[
-              const SizedBox(height: 6),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: _complain,
-                  icon: const Icon(Icons.flag_outlined, size: 16, color: muted),
-                  label: const Text('Пожаловаться',
-                      style: TextStyle(color: muted, fontSize: 12)),
-                ),
-              ),
-            ],
-          ],
-          if (poem.isNotEmpty && text(poem, ['poem']).isNotEmpty) ...[
-            const SizedBox(height: 24),
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: panel,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (text(poem, ['title']).isNotEmpty)
-                    Text(text(poem, ['title']),
-                        style: const TextStyle(fontWeight: FontWeight.w800)),
-                  if (text(poem, ['author']).isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(text(poem, ['author']),
-                          style: const TextStyle(color: muted, fontSize: 12)),
-                    ),
-                  const SizedBox(height: 10),
-                  Text(text(poem, ['poem']),
-                      style:
-                          const TextStyle(height: 1.6, color: Colors.white70)),
-                ],
-              ),
-            ),
-          ],
-          if (id != null) ...[
-            const SizedBox(height: 24),
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Публикации',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                  ),
-                ),
-                if (loadingPosts && posts.isNotEmpty)
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                const SizedBox(width: 8),
-                const PostsViewToggle(),
+                _statColumn('Подписки',
+                    _statValue(u, ['follow', 'follow_count', 'following_count']),
+                    onTap: id == null
+                        ? null
+                        : () => _openUserList(
+                              title: 'Подписки',
+                              userId: id,
+                              followers: false,
+                            )),
+                _statColumn(
+                    'Публикации', _statValue(u, ['posts_count', 'posts'])),
               ],
             ),
-            const SizedBox(height: 10),
-            ValueListenableBuilder<bool>(
-              valueListenable: AppSettings.profilePostsGrid,
-              builder: (context, grid, _) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: _postsWidgets(grid),
+            const SizedBox(height: 22),
+            if (!isMe) ...[
+              if (blocked)
+                SizedBox(
+                  height: 50,
+                  child: OutlinedButton.icon(
+                    onPressed: busy ? null : _toggleBlock,
+                    icon: const Icon(Icons.lock_open_rounded, size: 18),
+                    label: const Text('Разблокировать'),
+                  ),
+                )
+              else ...[
+                SizedBox(
+                  height: 50,
+                  child: FilledButton(
+                    onPressed: busy ? null : _toggleFollow,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: following ? Colors.white12 : Colors.white,
+                      foregroundColor: following ? Colors.white : Colors.black,
+                    ),
+                    child: Text(
+                      busy
+                          ? 'Подождите…'
+                          : following
+                              ? 'Отписаться'
+                              : 'Подписаться',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (canWrite)
+                  SizedBox(
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      onPressed: _openChat,
+                      icon: const Icon(Icons.mail_outline_rounded, size: 18),
+                      label: Text(
+                        closed || inCircle ? 'Написать в кружке' : 'Написать',
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: busy ? null : _toggleFavorite,
+                        icon: Icon(
+                          favorite
+                              ? Icons.bookmark_rounded
+                              : Icons.bookmark_border_rounded,
+                          size: 18,
+                        ),
+                        label: Text(favorite ? 'В закладках' : 'В закладки'),
+                      ),
+                    ),
+                    if (!owner) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: busy ? null : _toggleBlock,
+                          icon: const Icon(Icons.block_rounded, size: 18),
+                          label: const Text('Блокировать'),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+              if (!owner) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: _complain,
+                    icon: const Icon(Icons.flag_outlined, size: 16, color: muted),
+                    label: const Text('Пожаловаться',
+                        style: TextStyle(color: muted, fontSize: 12)),
+                  ),
+                ),
+              ],
+            ],
+            if (poem.isNotEmpty && text(poem, ['poem']).isNotEmpty) ...[
+              const SizedBox(height: 24),
+              Container(
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: panel,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (text(poem, ['title']).isNotEmpty)
+                      Text(text(poem, ['title']),
+                          style: const TextStyle(fontWeight: FontWeight.w800)),
+                    if (text(poem, ['author']).isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(text(poem, ['author']),
+                            style: const TextStyle(color: muted, fontSize: 12)),
+                      ),
+                    const SizedBox(height: 10),
+                    Text(text(poem, ['poem']),
+                        style:
+                            const TextStyle(height: 1.6, color: Colors.white70)),
+                  ],
+                ),
               ),
-            ),
+            ],
+            if (id != null) ...[
+              const SizedBox(height: 24),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Публикации',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  if (loadingPosts && posts.isNotEmpty)
+                    const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  const SizedBox(width: 8),
+                  const PostsViewToggle(),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ValueListenableBuilder<bool>(
+                valueListenable: AppSettings.profilePostsGrid,
+                builder: (context, grid, _) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _postsWidgets(grid),
+                ),
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -673,18 +684,25 @@ class _PublicProfileState extends State<PublicProfile> {
         ),
       ];
     }
+    if (postsError != null) {
+      out.add(Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Text(
+          postsError!,
+          style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+        ),
+      ));
+    }
     if (grid) {
       out.add(ProfilePostsGrid(
         posts: posts,
         keyPrefix: 'profile-grid',
         myId: myId,
       ));
-      if (hasMorePosts) {
-        out.add(Center(
-          child: TextButton(
-            onPressed: loadingMorePosts ? null : () => _loadPosts(),
-            child: Text(loadingMorePosts ? 'Загружаем…' : 'Показать ещё'),
-          ),
+      if (loadingMorePosts) {
+        out.add(const Padding(
+          padding: EdgeInsets.symmetric(vertical: 14),
+          child: AppSpinner(),
         ));
       }
       return out;
@@ -705,12 +723,10 @@ class _PublicProfileState extends State<PublicProfile> {
         onChanged: () {},
       ));
     }
-    if (hasMorePosts) {
-      out.add(Center(
-        child: TextButton(
-          onPressed: loadingMorePosts ? null : () => _loadPosts(),
-          child: Text(loadingMorePosts ? 'Загружаем…' : 'Показать ещё'),
-        ),
+    if (loadingMorePosts) {
+      out.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 14),
+        child: AppSpinner(),
       ));
     }
     return out;

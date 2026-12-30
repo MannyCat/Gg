@@ -11,6 +11,7 @@ import 'package:record/record.dart';
 
 import '../api.dart';
 import '../local_store.dart';
+import '../notifications.dart';
 import '../outbox.dart';
 import '../realtime.dart';
 import '../settings.dart';
@@ -138,6 +139,8 @@ class _ChatScreenState extends State<ChatScreen> {
     _circleId = widget.circleId;
     _recipientId = widget.recipientId;
     _onlineLabel = widget.onlineLabel;
+    // Чат открыт — убираем его системное уведомление, если оно висело.
+    NeoNotify.cancelChat(_circleId.toString());
     input.addListener(_onInputChanged);
     scroll.addListener(_onScroll);
     neoOutboxCount.addListener(_onOutboxChanged);
@@ -1067,6 +1070,7 @@ class _ChatScreenState extends State<ChatScreen> {
         if (neoActiveChatId.value == oldId) {
           neoActiveChatId.value = fresh.toString();
         }
+        NeoNotify.cancelChat(fresh.toString());
       }
     }
     _bindRealtime();
@@ -1957,6 +1961,25 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: _searchMode
             ? _searchActions()
             : [
+                if (!_isZero(_circleId))
+                  ValueListenableBuilder<Set<String>>(
+                    valueListenable: AppSettings.mutedChats,
+                    builder: (context, mutedSet, _) {
+                      final chatId = _circleId.toString();
+                      final chatMuted = mutedSet.contains(chatId);
+                      return IconButton(
+                        tooltip: chatMuted
+                            ? 'Включить уведомления'
+                            : 'Отключить уведомления',
+                        onPressed: _toggleChatMuted,
+                        icon: Icon(
+                          chatMuted
+                              ? Icons.notifications_off_outlined
+                              : Icons.notifications_none_rounded,
+                        ),
+                      );
+                    },
+                  ),
                 if (widget.onOpenCircle != null)
                   IconButton(
                     onPressed: widget.onOpenCircle,
@@ -2121,6 +2144,20 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _toggleChatMuted() async {
+    final id = _circleId.toString();
+    if (id.isEmpty || id == '0') return;
+    final wasMuted = AppSettings.isChatMuted(id);
+    await AppSettings.setChatMuted(id, !wasMuted);
+    if (!mounted) return;
+    snack(
+      context,
+      !wasMuted
+          ? 'Уведомления для этого чата отключены.'
+          : 'Уведомления для этого чата включены.',
     );
   }
 

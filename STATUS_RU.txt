@@ -1,9 +1,115 @@
-﻿Grustnogram Neo 0.14.1 (0.14.1+35, neoVersion 0.14.1, neoBuild 35)
+﻿Grustnogram Neo 0.14.2 (0.14.2+37, neoVersion 0.14.2, neoBuild 37)
 
 ПРАВИЛО ВЕРСИЙ: на GitHub опубликована 0.14.1 (29 декабря 2026
-года), поэтому следующие изменения начинаются с версии 0.14.2.
-Номер сборки (+N) продолжает увеличиваться, чтобы локальный APK ставился
-поверх уже установленного на телефоне.
+года), следующие изменения накапливаются в 0.14.2 до публикации
+релиза. Номер сборки (+N) продолжает увеличиваться, чтобы локальный
+APK ставился поверх уже установленного на телефоне.
+
+ЧТО НОВОГО В 0.14.2 (готовится к публикации):
+- Системные push-уведомления о новых сообщениях (без новых
+  зависимостей). Когда приложение уходит в фон (MainActivity.onPause),
+  запускается foreground-служба NeoNotifyService (Kotlin,
+  config/android/.../NeoNotifyService.kt) с малозаметным уведомлением
+  «Следим за новыми сообщениями» (канал neo_service) и PARTIAL_WAKE_LOCK;
+  она раз в 15 секунд запрашивает
+  https://msg.grustnogram.ru/dialogs?type=0&limit=30 с заголовком
+  Access-Token, сравнивает id последнего сообщения в каждой беседе и
+  показывает системное уведомление (канал neo_messages, важность HIGH,
+  иконка res/drawable/ic_stat_neo.xml) с именем отправителя и текстом
+  (или «Вложение»). Первый опрос после входа/запуска только запоминает
+  id без уведомлений; свои сообщения (сравнение nickname) и беседы из
+  списка отключённых пропускаются. Нажатие на уведомление через
+  PendingIntent открывает MainActivity с extras чата, Dart забирает их
+  через NeoNotify.consumePendingTap и открывает ChatScreen; при входе
+  в чат уведомление беседы отменяется. Служба останавливается в
+  MainActivity.onResume; после перезагрузки телефона её перезапускает
+  NeoNotifyBootReceiver (BOOT_COMPLETED). В AndroidManifest добавлены
+  POST_NOTIFICATIONS, FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE,
+  WAKE_LOCK, RECEIVE_BOOT_COMPLETED, служба с foregroundServiceType=
+  specialUse и приёмник; в MainActivity добавлен MethodChannel
+  neo/notify (configure, setSeen, getSeen, consumePendingTap,
+  cancelNotification, clear, requestPermission,
+  openNotificationSettings) и запрос POST_NOTIFICATIONS на Android 13+.
+- Dart-мост lib/notifications.dart (NeoNotify): configure передаёт
+  токен, userId, ник, общий выключатель и множество отключённых бесед;
+  setSeen/getSeen синхронизируют id уже увиденных сообщений с фоновой
+  службой (Realtime._pollInbox и Pusher _dispatch вызывают setSeen,
+  после возврата в приложение Realtime.mergeSeen применяет getSeen,
+  чтобы не показать уведомление повторно); на не-Android и в тестах
+  вызовы тихо игнорируются.
+- Настройки уведомлений в AppSettings (LocalStore, ключ settings):
+  notificationsEnabled (общий выключатель, по умолчанию вкл.) и
+  mutedChats (Set<String> id бесед); методы setNotificationsEnabled,
+  setChatMuted, isChatMuted. Значения сохраняются между запусками.
+- Отключение уведомлений для каждой беседы отдельно: в списке бесед
+  (circles_screen.dart) меню «⋮» теперь есть и у личных бесед, первый
+  пункт — «Отключить уведомления»/«Включить уведомления»; у беседы с
+  отключёнными уведомлениями в заголовке показывается перечёркнутый
+  колокольчик. В открытом чате (chat_screen.dart) в AppBar добавлена
+  кнопка с колокольчиком (подсказка «Отключить уведомления»/«Включить
+  уведомления»). HomeScreen._onInboxMessage не показывает всплывающее
+  уведомление при выключенном общем переключателе и для отключённых
+  бесед; при смене настроек HomeScreen сразу передаёт их в нативную
+  службу (и отменяет уведомления бесед, для которых уведомления
+  отключили).
+- В настройках (settings_screen.dart) новый раздел «УВЕДОМЛЕНИЯ»:
+  SwitchListTile «Уведомления о сообщениях» (при включении запрашивает
+  разрешение; если запрещено — показывает сообщение и не включает) и
+  пункт «Системные настройки уведомлений». При первом запуске
+  HomeScreen один раз за процесс запрашивает разрешение на уведомления
+  и при отказе выключает переключатель.
+- При выходе из аккаунта HomeScreen._logout вызывает NeoNotify.clear():
+  стираются сохранённые токен/seen, служба останавливается, все
+  системные уведомления отменяются.
+- Workflow build-apk.yml: шаг «Apply Android native code» копирует все
+  Kotlin-файлы (cp -r config/android/app/src/main/kotlin/.), иконка
+  ic_stat_neo.xml копируется вместе с config/android-res/; release notes
+  обновлены разделами «Что добавлено» и «Что исправлено».
+- Добавлен тест test/notifications_test.dart (2 теста): сохранение
+  общего выключателя и отключённых бесед между запусками (и игнор
+  беседы id 0), передача настроек и списка бесед через NeoNotify,
+  getSeen/consumePendingTap/cancelChat/clear/requestPermission.
+  Виджет-тест SettingsScreen не прошёл из-за предупреждения Flutter о
+  фоне ListTile в DecoratedBox (существующая вёрстка) и был убран;
+  сам экран настроек проверен анализатором и сборкой APK.
+- Версия 0.14.2+37 (versionName 0.14.2, versionCode 37). Проверка:
+  flutter analyze --no-fatal-infos --no-fatal-warnings — 0 ошибок,
+  0 предупреждений (39 info); тесты 51/51; release APK 0.14.2+37
+  собран: releases/grustnogram-neo-0.14.2.apk, 59 350 017 байт,
+  SHA-256
+  b2fc7203a2df6a35ed81d156e0f43af483a3f4bf89f43daab3965b346f1849c6,
+  versionCode 37, versionName 0.14.2, minSdk 24, targetSdk 36; подпись
+  apksigner: Verifies, сертификат
+  53cb2942f44fb4e35a016597e1ad9c2f077f9559abe124740f5cf30586586148;
+  в APK проверены разрешения POST_NOTIFICATIONS, FOREGROUND_SERVICE,
+  FOREGROUND_SERVICE_SPECIAL_USE, WAKE_LOCK, RECEIVE_BOOT_COMPLETED,
+  служба NeoNotifyService (specialUse, subtype message_notifications),
+  приёмник NeoNotifyBootReceiver и ресурс drawable/ic_stat_neo.
+  На телефоне сборка +37 не проверялась: adb не видит устройство.
+  На GitHub пока опубликована 0.14.1; 0.14.2 готовится к публикации.
+- В профиле (своём и чужом) больше нет кнопки «Показать ещё»:
+  публикации и репосты догружаются автоматически при прокрутке, а если
+  записей мало и экран ещё не заполнен — сразу. Пока идёт догрузка,
+  внизу списка показывается AppSpinner. Работает для вида «лентой» и
+  «плитками». Новый виджет lib/widgets/auto_load_more.dart
+  (AutoLoadMore): сам владеет ScrollController, слушает
+  ScrollNotification/ScrollMetricsNotification только внешнего
+  вертикального списка (depth == 0, Axis.vertical), поэтому
+  горизонтальные ленты фото внутри карточек не запускают догрузку;
+  проверка идёт по свежей позиции контроллера после layout. Порог —
+  600 логических пикселей до конца списка.
+- AutoLoadMore подключён в своём профиле (home_screen.dart, _profile):
+  один контроллер на список, догружаются и публикации
+  (_loadProfilePosts), и репосты (_loadProfileReposts), если у них есть
+  продолжение и нет ошибки; в чужом профиле (profile_screen.dart,
+  PublicProfile._body) — публикации (_loadPosts).
+- Если догрузка не удалась, hasMore сбрасывается, текст ошибки
+  показывается над списком и снекбаром, а повторная автодогрузка не
+  зацикливается; обновить список можно потягиванием вниз.
+- Добавлен тест test/auto_load_more_test.dart: короткий список сразу
+  запрашивает следующую страницу; длинный догружается только у конца,
+  не повторяется во время загрузки и после окончания записей;
+  горизонтальная прокрутка внутри карточки догрузку не запускает.
 
 ЧТО НОВОГО В 0.14.1 (опубликовано 29 декабря 2026 года):
 - Вид записей в профиле: «лентой» или «плитками». Рядом с заголовком

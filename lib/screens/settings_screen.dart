@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_info.dart';
 import '../local_store.dart';
+import '../notifications.dart';
 import '../settings.dart';
 import '../util.dart';
 import '../widgets/app_text_scale.dart';
@@ -35,6 +36,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     if (bytes >= 1024) return '${(bytes / 1024).ceil()} КБ';
     return '$bytes Б';
+  }
+
+  Future<void> _setNotificationsEnabled(bool value) async {
+    if (value) {
+      final ok = await NeoNotify.requestPermission();
+      if (!ok) {
+        if (mounted) {
+          snack(
+            context,
+            'Уведомления запрещены в настройках Android. Разрешите их для приложения «Grustnogram Neo».',
+          );
+        }
+        return;
+      }
+    }
+    await AppSettings.setNotificationsEnabled(value);
   }
 
   Future<void> _clearCache() async {
@@ -132,6 +149,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Text(
+            'УВЕДОМЛЕНИЯ',
+            style: TextStyle(
+              color: muted,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            decoration: BoxDecoration(
+              color: panel,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              children: [
+                ValueListenableBuilder<bool>(
+                  valueListenable: AppSettings.notificationsEnabled,
+                  builder: (_, enabled, __) => SwitchListTile(
+                    title: const Text(
+                      'Уведомления о сообщениях',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Присылать системные уведомления о новых сообщениях, когда приложение свёрнуто или экран выключен. Для отдельной беседы уведомления можно отключить в её меню.',
+                      style: TextStyle(color: muted, fontSize: 12),
+                    ),
+                    value: enabled,
+                    onChanged: _setNotificationsEnabled,
+                  ),
+                ),
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.tune_rounded, size: 20),
+                  title: const Text(
+                    'Системные настройки уведомлений',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded, color: muted),
+                  onTap: NeoNotify.openSettings,
+                ),
               ],
             ),
           ),

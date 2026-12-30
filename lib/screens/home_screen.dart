@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../api.dart';
 import '../app_info.dart';
+import '../notifications.dart';
 import '../outbox.dart';
 import '../realtime.dart';
 import '../settings.dart';
@@ -14,6 +15,7 @@ import '../updates.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
+import '../widgets/auto_load_more.dart';
 import '../widgets/post_card.dart';
 import '../widgets/profile_posts.dart';
 import '../widgets/top_notice.dart';
@@ -113,6 +115,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _lastNotificationAt = DateTime.fromMillisecondsSinceEpoch(0);
   OverlayEntry? _messageNotice;
 
+  /// Системный запрос разрешения на уведомления делаем один раз за запуск.
+  static bool _askedNotifyPermission = false;
+
   String _sadMonthLabel() {
     final month = DateTime.now().month;
     return sadMonths[month - 1];
@@ -138,8 +143,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _syncRealtimeForeground();
     _scheduleMonthSwitch();
     _refreshFeed();
+    AppSettings.notificationsEnabled.addListener(_onNotifySettingsChanged);
+    AppSettings.mutedChats.addListener(_onNotifySettingsChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _checkUpdates(silent: true);
+      if (!mounted) return;
+      _checkUpdates(silent: true);
+      _consumeNotificationTap();
     });
     // Очередь офлайн-отправки: пробуем отправить при запуске и периодически.
     Outbox.flush().then((sent) {
@@ -160,19 +169,90 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _monthTimer?.cancel();
     _outboxTimer?.cancel();
     _inboxUnsub?.call();
+    AppSettings.notificationsEnabled.removeListener(_onNotifySettingsChanged);
+    AppSettings.mutedChats.removeListener(_onNotifySettingsChanged);
     _removeMessageNotice();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      // Сначала забираем у фоновой службы увиденные сообщения, чтобы
+      // опрос не показал о них уведомление повторно, и только потом
+      // возобновляем опрос в приложении.
+      _handleResume();
+    } else {
+      _syncRealtimeForeground();
+    }
+  }
+
+  Future<void> _handleResume() async {
+    try {
+      final seen = await NeoNotify.getSeen();
+      if (seen.isNotEmpty) Realtime.instance.mergeSeen(seen);
+    } catch (_) {}
     _syncRealtimeForeground();
+    _syncNativeNotifications();
+    await _consumeNotificationTap();
   }
 
   void _syncRealtimeForeground() {
     final state = WidgetsBinding.instance.lifecycleState;
     Realtime.instance.setForeground(
       state == null || state == AppLifecycleState.resumed,
+    );
+  }
+
+  // ---------- системные уведомления ----------
+
+  void _onNotifySettingsChanged() {
+    _syncNativeNotifications();
+  }
+
+  /// Передаёт фоновой службе токен, пользователя, общий выключатель и
+  /// список бесед без уведомлений. При необходимости один раз за запуск
+  /// запрашивает системное разрешение на уведомления (Android 13+).
+  Future<void> _syncNativeNotifications({bool askPermission = false}) async {
+    if (!Platform.isAndroid) return;
+    final id = myId;
+    final token = await Api.token();
+    if (token == null || token.isEmpty || id == null || id.isEmpty) return;
+    final nick = me == null ? '' : text(me!, ['nickname']);
+    await NeoNotify.configure(
+      token: token,
+      userId: id,
+      nickname: nick,
+      enabled: AppSettings.notificationsEnabled.value,
+      muted: AppSettings.mutedChats.value,
+    );
+    if (askPermission &&
+        AppSettings.notificationsEnabled.value &&
+        !_askedNotifyPermission) {
+      _askedNotifyPermission = true;
+      final ok = await NeoNotify.requestPermission();
+      if (!ok && mounted) {
+        await AppSettings.setNotificationsEnabled(false);
+      }
+    }
+  }
+
+  Future<void> _consumeNotificationTap() async {
+    if (!Platform.isAndroid) return;
+    final tap = await NeoNotify.consumePendingTap();
+    if (tap == null || !mounted) return;
+    final circleId = '${tap['circleId'] ?? ''}';
+    if (circleId.isEmpty || neoActiveChatId.value == circleId) return;
+    final avatar = '${tap['avatar'] ?? ''}';
+    final dialogTitle = '${tap['dialogTitle'] ?? ''}';
+    final title = '${tap['title'] ?? ''}';
+    _openChatFromNotification(
+      circleId: circleId,
+      nick: '${tap['nick'] ?? ''}',
+      name: '${tap['name'] ?? ''}',
+      avatar: avatar.isEmpty ? null : avatar,
+      personal: tap['personal'] == true,
+      dialogTitle: dialogTitle.isNotEmpty ? dialogTitle : title,
     );
   }
 
@@ -192,15 +272,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       myNickname: nick.isEmpty ? null : nick,
     );
     Realtime.instance.start();
+    _syncNativeNotifications(askPermission: true);
   }
 
   void _onInboxMessage(Map<String, dynamic> data) {
     if (!mounted) return;
+    if (!AppSettings.notificationsEnabled.value) return;
     if (truthy(data['my'])) return;
     final circleId = text(
       data,
       ['id_circle', 'circle_id', 'chat_id', 'dialog_id'],
     );
+    if (circleId.isNotEmpty && AppSettings.isChatMuted(circleId)) {
+      // Уведомления для этой беседы отключены пользователем.
+      return;
+    }
     if (circleId.isNotEmpty && neoActiveChatId.value == circleId) {
       // Эта беседа уже открыта — её обновит сам чат.
       return;
@@ -295,6 +381,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     String dialogTitle = '',
   }) {
     if (!mounted || neoActiveChatId.value == circleId) return;
+    NeoNotify.cancelChat(circleId);
     final isPersonal = personal ?? (nick.isNotEmpty || name.isNotEmpty);
     final title = dialogTitle.isNotEmpty
         ? dialogTitle
@@ -441,6 +528,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (reset) {
         setState(() => profilePostsError = cleanError(e));
       } else {
+        setState(() {
+          hasMoreProfilePosts = false;
+          profilePostsError = cleanError(e);
+        });
         snack(context, cleanError(e));
       }
     } finally {
@@ -523,6 +614,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (reset) {
         setState(() => profileRepostsError = cleanError(e));
       } else {
+        setState(() {
+          hasMoreProfileReposts = false;
+          profileRepostsError = cleanError(e);
+        });
         snack(context, cleanError(e));
       }
     } finally {
@@ -565,6 +660,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _inboxUserId = null;
     _inboxNick = '';
     Realtime.instance.stop();
+    await NeoNotify.clear();
     await Api.logout();
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
@@ -1343,137 +1439,162 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final postsCount = pick(u, ['posts_count', 'posts']);
     return RefreshIndicator(
       onRefresh: _refreshFeed,
-      child: ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(22, 20, 22, 100),
-        children: [
-          Center(
-            child: avatar(name, radius: 48, fontSize: 32, url: avatarUrl(u)),
-          ),
-          const SizedBox(height: 14),
-          Center(
-            child: Text(
-              name,
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+      child: AutoLoadMore(
+        hasMore: (hasMoreProfilePosts && profilePostsError == null) ||
+            (hasMoreProfileReposts && profileRepostsError == null),
+        loading: ((loadingProfilePosts || loadingMoreProfilePosts) &&
+                hasMoreProfilePosts &&
+                profilePostsError == null) ||
+            ((loadingProfileReposts || loadingMoreProfileReposts) &&
+                hasMoreProfileReposts &&
+                profileRepostsError == null),
+        onLoadMore: () {
+          if (hasMoreProfilePosts &&
+              profilePostsError == null &&
+              !loadingProfilePosts &&
+              !loadingMoreProfilePosts) {
+            _loadProfilePosts();
+          }
+          if (hasMoreProfileReposts &&
+              profileRepostsError == null &&
+              !loadingProfileReposts &&
+              !loadingMoreProfileReposts) {
+            _loadProfileReposts();
+          }
+        },
+        builder: (context, controller) => ListView(
+          controller: controller,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(22, 20, 22, 100),
+          children: [
+            Center(
+              child: avatar(name, radius: 48, fontSize: 32, url: avatarUrl(u)),
             ),
-          ),
-          if (nick.isNotEmpty)
-            Center(child: Text('@$nick', style: const TextStyle(color: muted))),
-          if (about.isNotEmpty) ...[
             const SizedBox(height: 14),
-            Text(
-              about,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.white70, height: 1.5),
+            Center(
+              child: Text(
+                name,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w800),
+              ),
             ),
-          ],
-          const SizedBox(height: 22),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            children: [
-              statColumn(
-                'Подписчики',
-                followers,
-                onTap: id == null
-                    ? null
-                    : () => _openUserList(title: 'Подписчики', followers: true),
+            if (nick.isNotEmpty)
+              Center(child: Text('@$nick', style: const TextStyle(color: muted))),
+            if (about.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Text(
+                about,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70, height: 1.5),
               ),
-              statColumn(
-                'Подписки',
-                following,
-                onTap: id == null
-                    ? null
-                    : () => _openUserList(title: 'Подписки', followers: false),
-              ),
-              statColumn('Публикации', postsCount),
             ],
-          ),
-          const SizedBox(height: 24),
-          OutlinedButton.icon(
-            onPressed: () async {
-              final saved = await Navigator.push<bool>(
-                context,
-                MaterialPageRoute(builder: (_) => EditProfileScreen(me: u)),
-              );
-              if (saved == true) {
-                if (mounted) snack(context, 'Профиль сохранён.');
-                await _refreshFeed();
-              }
-            },
-            icon: const Icon(Icons.edit_outlined),
-            label: const Text('Редактировать профиль'),
-          ),
-          const SizedBox(height: 26),
-          const Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Мои публикации',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            const SizedBox(height: 22),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                statColumn(
+                  'Подписчики',
+                  followers,
+                  onTap: id == null
+                      ? null
+                      : () => _openUserList(title: 'Подписчики', followers: true),
+                ),
+                statColumn(
+                  'Подписки',
+                  following,
+                  onTap: id == null
+                      ? null
+                      : () => _openUserList(title: 'Подписки', followers: false),
+                ),
+                statColumn('Публикации', postsCount),
+              ],
+            ),
+            const SizedBox(height: 24),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final saved = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(builder: (_) => EditProfileScreen(me: u)),
+                );
+                if (saved == true) {
+                  if (mounted) snack(context, 'Профиль сохранён.');
+                  await _refreshFeed();
+                }
+              },
+              icon: const Icon(Icons.edit_outlined),
+              label: const Text('Редактировать профиль'),
+            ),
+            const SizedBox(height: 26),
+            const Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Мои публикации',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                  ),
+                ),
+                PostsViewToggle(),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ValueListenableBuilder<bool>(
+              valueListenable: AppSettings.profilePostsGrid,
+              builder: (context, grid, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _profilePostsWidgets(grid),
+              ),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Репосты',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 10),
+            ValueListenableBuilder<bool>(
+              valueListenable: AppSettings.profilePostsGrid,
+              builder: (context, grid, _) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: _profileRepostsWidgets(grid),
+              ),
+            ),
+            const SizedBox(height: 22),
+            OutlinedButton.icon(
+              onPressed: () => _push(
+                PostsListScreen(
+                  title: 'Закладки',
+                  myId: myId,
+                  loader: (offset) =>
+                      Api.favoritePosts(limit: pageSize, offset: offset),
                 ),
               ),
-              PostsViewToggle(),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ValueListenableBuilder<bool>(
-            valueListenable: AppSettings.profilePostsGrid,
-            builder: (context, grid, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _profilePostsWidgets(grid),
+              icon: const Icon(Icons.bookmark_border_rounded),
+              label: const Text('Закладки'),
             ),
-          ),
-          const SizedBox(height: 20),
-          const Text(
-            'Репосты',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-          ),
-          const SizedBox(height: 10),
-          ValueListenableBuilder<bool>(
-            valueListenable: AppSettings.profilePostsGrid,
-            builder: (context, grid, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: _profileRepostsWidgets(grid),
-            ),
-          ),
-          const SizedBox(height: 22),
-          OutlinedButton.icon(
-            onPressed: () => _push(
-              PostsListScreen(
-                title: 'Закладки',
-                myId: myId,
-                loader: (offset) =>
-                    Api.favoritePosts(limit: pageSize, offset: offset),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => _push(
+                UserListScreen(
+                  title: 'Заблокированные',
+                  loader: () => Api.blockedUsers(),
+                ),
               ),
+              icon: const Icon(Icons.block_rounded),
+              label: const Text('Заблокированные пользователи'),
             ),
-            icon: const Icon(Icons.bookmark_border_rounded),
-            label: const Text('Закладки'),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: () => _push(
-              UserListScreen(
-                title: 'Заблокированные',
-                loader: () => Api.blockedUsers(),
-              ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => _push(const SearchScreen()),
+              icon: const Icon(Icons.search),
+              label: const Text('Найти человека'),
             ),
-            icon: const Icon(Icons.block_rounded),
-            label: const Text('Заблокированные пользователи'),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: () => _push(const SearchScreen()),
-            icon: const Icon(Icons.search),
-            label: const Text('Найти человека'),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: _logout,
-            icon: const Icon(Icons.logout_rounded),
-            label: const Text('Выйти из аккаунта'),
-          ),
-        ],
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _logout,
+              icon: const Icon(Icons.logout_rounded),
+              label: const Text('Выйти из аккаунта'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1538,13 +1659,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           myId: myId,
         ));
       }
-      if (hasMoreProfilePosts) {
-        out.add(Center(
-          child: TextButton(
-            onPressed:
-                loadingMoreProfilePosts ? null : () => _loadProfilePosts(),
-            child: Text(loadingMoreProfilePosts ? 'Загружаем…' : 'Показать ещё'),
-          ),
+      if (loadingMoreProfilePosts) {
+        out.add(const Padding(
+          padding: EdgeInsets.symmetric(vertical: 14),
+          child: AppSpinner(),
         ));
       }
       return out;
@@ -1568,12 +1686,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onChanged: () {},
       ));
     }
-    if (hasMoreProfilePosts) {
-      out.add(Center(
-        child: TextButton(
-          onPressed: loadingMoreProfilePosts ? null : () => _loadProfilePosts(),
-          child: Text(loadingMoreProfilePosts ? 'Загружаем…' : 'Показать ещё'),
-        ),
+    if (loadingMoreProfilePosts) {
+      out.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 14),
+        child: AppSpinner(),
       ));
     }
     return out;
@@ -1639,15 +1755,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           myId: myId,
         ));
       }
-      if (hasMoreProfileReposts) {
-        out.add(Center(
-          child: TextButton(
-            onPressed: loadingMoreProfileReposts
-                ? null
-                : () => _loadProfileReposts(),
-            child: Text(
-                loadingMoreProfileReposts ? 'Загружаем…' : 'Показать ещё'),
-          ),
+      if (loadingMoreProfileReposts) {
+        out.add(const Padding(
+          padding: EdgeInsets.symmetric(vertical: 14),
+          child: AppSpinner(),
         ));
       }
       return out;
@@ -1671,15 +1782,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         onChanged: () {},
       ));
     }
-    if (hasMoreProfileReposts) {
-      out.add(Center(
-        child: TextButton(
-          onPressed: loadingMoreProfileReposts
-              ? null
-              : () => _loadProfileReposts(),
-          child: Text(
-              loadingMoreProfileReposts ? 'Загружаем…' : 'Показать ещё'),
-        ),
+    if (loadingMoreProfileReposts) {
+      out.add(const Padding(
+        padding: EdgeInsets.symmetric(vertical: 14),
+        child: AppSpinner(),
       ));
     }
     return out;
