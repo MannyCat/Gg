@@ -332,15 +332,30 @@ class MainActivity : FlutterActivity() {
         }
 
         // Проверяем, что это действительно APK нашего приложения, а не
-        // обрезанный файл или HTML-страница ошибки.
+        // обрезанный файл или HTML-страница ошибки. Подписи архива
+        // PackageManager отдаёт только при явном запросе
+        // GET_SIGNING_CERTIFICATES (Android 9+) или GET_SIGNATURES
+        // (до Android 9); с флагом 0 signingInfo пуст, и проверка ниже
+        // ошибочно сообщала о неизвестном ключе.
         val archive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             packageManager.getPackageArchiveInfo(
                 file.absolutePath,
-                PackageManager.PackageInfoFlags.of(0)
+                PackageManager.PackageInfoFlags.of(
+                    PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                )
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.GET_SIGNING_CERTIFICATES
             )
         } else {
             @Suppress("DEPRECATION")
-            packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            packageManager.getPackageArchiveInfo(
+                file.absolutePath,
+                PackageManager.GET_SIGNATURES
+            )
         }
         if (archive == null || archive.packageName != packageName) {
             result.error(
