@@ -21,6 +21,7 @@ import '../vk_stickers.dart';
 import '../vk_video.dart';
 import '../widgets/audio_message.dart';
 import '../widgets/image_viewer.dart';
+import '../widgets/linkified_text.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
 import '../widgets/post_card.dart';
@@ -44,11 +45,16 @@ class ChatScreen extends StatefulWidget {
     this.circleChat = false,
     this.onlineLabel,
     this.onOpenCircle,
+    this.initialAttachment,
   });
 
   final Object circleId;
   final Object? recipientId;
   final String title;
+
+  /// Вложение, прикреплённое к будущему сообщению (например, публикация
+  /// или секрет, которыми поделились через «Поделиться»).
+  final Map<String, Object?>? initialAttachment;
 
   /// Данные собеседника для личного чата: аватар в шапке и переход
   /// в профиль по нажатию на него.
@@ -86,6 +92,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Map<String, dynamic>? replyTo;
   final List<Map<String, Object?>> pendingImages = [];
   Map<String, Object?>? pendingVideo;
+  Map<String, Object?>? _pendingShare;
 
   String? myId;
   String? error;
@@ -139,6 +146,10 @@ class _ChatScreenState extends State<ChatScreen> {
     _circleId = widget.circleId;
     _recipientId = widget.recipientId;
     _onlineLabel = widget.onlineLabel;
+    final initialAttachment = widget.initialAttachment;
+    if (initialAttachment != null) {
+      _pendingShare = Map<String, Object?>.from(initialAttachment);
+    }
     // Чат открыт — убираем его системное уведомление, если оно висело.
     NeoNotify.cancelChat(_circleId.toString());
     input.addListener(_onInputChanged);
@@ -884,7 +895,9 @@ class _ChatScreenState extends State<ChatScreen> {
         sendingSticker != null) {
       return;
     }
-    if (pendingImages.isNotEmpty || pendingVideo != null) {
+    if (pendingImages.isNotEmpty ||
+        pendingVideo != null ||
+        _pendingShare != null) {
       snack(context, 'Сначала отправьте вложение или уберите его.');
       return;
     }
@@ -1104,6 +1117,10 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     final attachments =
         pendingImages.map((img) => Map<String, Object?>.from(img)).toList();
+    final shared = _pendingShare;
+    if (shared != null) {
+      attachments.add(Map<String, Object?>.from(shared));
+    }
     if (body.isEmpty && attachments.isEmpty) return;
     final replyTarget = replyTo == null ? 0 : text(replyTo!, ['id'], '0');
     setState(() => sending = true);
@@ -1115,6 +1132,7 @@ class _ChatScreenState extends State<ChatScreen> {
           replyTo = null;
           pendingImages.clear();
           pendingVideo = null;
+          _pendingShare = null;
           showStickers = false;
         });
       }
@@ -1137,6 +1155,7 @@ class _ChatScreenState extends State<ChatScreen> {
               replyTo = null;
               pendingImages.clear();
               pendingVideo = null;
+              _pendingShare = null;
               showStickers = false;
             });
             snack(
@@ -1159,6 +1178,12 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _sendSticker(Map<String, dynamic> reaction) async {
     final rawId = pick(reaction, ['id', 'reaction_id', 'id_reaction']);
     if (rawId == null || sendingSticker != null) return;
+    if (pendingImages.isNotEmpty ||
+        pendingVideo != null ||
+        _pendingShare != null) {
+      snack(context, 'Сначала отправьте вложение или уберите его.');
+      return;
+    }
     final id = rawId is num ? rawId.toInt() : int.tryParse('$rawId');
     setState(() => sendingSticker = 'site:$rawId');
     try {
@@ -1216,7 +1241,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _sendVkSticker(int id, {bool withCaption = true}) async {
     if (sendingSticker != null || sending || uploading) return;
-    if (pendingImages.isNotEmpty || pendingVideo != null) {
+    if (pendingImages.isNotEmpty ||
+        pendingVideo != null ||
+        _pendingShare != null) {
       snack(context, 'Сначала отправьте вложение или уберите его.');
       return;
     }
@@ -1413,51 +1440,54 @@ class _ChatScreenState extends State<ChatScreen> {
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: panel,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.reply_rounded),
-              title: const Text('Ответить'),
-              onTap: () => Navigator.pop(ctx, 'reply'),
-            ),
-            if (!mine && _authorNick(m).isNotEmpty)
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.person_outline_rounded),
-                title: const Text('Профиль автора'),
-                onTap: () => Navigator.pop(ctx, 'profile'),
+                leading: const Icon(Icons.reply_rounded),
+                title: const Text('Ответить'),
+                onTap: () => Navigator.pop(ctx, 'reply'),
               ),
-            ListTile(
-              leading: const Icon(Icons.emoji_emotions_outlined),
-              title: const Text('Реакция'),
-              onTap: () => Navigator.pop(ctx, 'react'),
-            ),
-            if (body.isNotEmpty)
+              if (!mine && _authorNick(m).isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.person_outline_rounded),
+                  title: const Text('Профиль автора'),
+                  onTap: () => Navigator.pop(ctx, 'profile'),
+                ),
               ListTile(
-                leading: const Icon(Icons.copy_rounded),
-                title: const Text('Копировать текст'),
-                onTap: () => Navigator.pop(ctx, 'copy'),
+                leading: const Icon(Icons.emoji_emotions_outlined),
+                title: const Text('Реакция'),
+                onTap: () => Navigator.pop(ctx, 'react'),
               ),
-            if (canEdit)
-              ListTile(
-                leading: const Icon(Icons.edit_outlined),
-                title: const Text('Редактировать'),
-                onTap: () => Navigator.pop(ctx, 'edit'),
-              ),
-            if (!mine)
-              ListTile(
-                leading: const Icon(Icons.flag_outlined),
-                title: const Text('Пожаловаться'),
-                onTap: () => Navigator.pop(ctx, 'complain'),
-              ),
-            if (canDelete)
-              ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('Удалить'),
-                onTap: () => Navigator.pop(ctx, 'delete'),
-              ),
-          ],
+              if (body.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.copy_rounded),
+                  title: const Text('Копировать текст'),
+                  onTap: () => Navigator.pop(ctx, 'copy'),
+                ),
+              if (canEdit)
+                ListTile(
+                  leading: const Icon(Icons.edit_outlined),
+                  title: const Text('Редактировать'),
+                  onTap: () => Navigator.pop(ctx, 'edit'),
+                ),
+              if (!mine)
+                ListTile(
+                  leading: const Icon(Icons.flag_outlined),
+                  title: const Text('Пожаловаться'),
+                  onTap: () => Navigator.pop(ctx, 'complain'),
+                ),
+              if (canDelete)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline),
+                  title: const Text('Удалить'),
+                  onTap: () => Navigator.pop(ctx, 'delete'),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -1561,28 +1591,31 @@ class _ChatScreenState extends State<ChatScreen> {
     final type = await showModalBottomSheet<int>(
       context: context,
       backgroundColor: panel,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('Пожаловаться на сообщение',
-                  style: TextStyle(fontWeight: FontWeight.w800)),
-            ),
-            ListTile(
-              title: const Text('Спам или реклама'),
-              onTap: () => Navigator.pop(ctx, 1),
-            ),
-            ListTile(
-              title: const Text('Оскорбление или травля'),
-              onTap: () => Navigator.pop(ctx, 2),
-            ),
-            ListTile(
-              title: const Text('Запрещённый контент'),
-              onTap: () => Navigator.pop(ctx, 3),
-            ),
-          ],
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('Пожаловаться на сообщение',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+              ListTile(
+                title: const Text('Спам или реклама'),
+                onTap: () => Navigator.pop(ctx, 1),
+              ),
+              ListTile(
+                title: const Text('Оскорбление или травля'),
+                onTap: () => Navigator.pop(ctx, 2),
+              ),
+              ListTile(
+                title: const Text('Запрещённый контент'),
+                onTap: () => Navigator.pop(ctx, 3),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2578,8 +2611,15 @@ class _ChatScreenState extends State<ChatScreen> {
             if (shownMessage.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 2),
-                child: Text(
+                child: LinkifiedText(
                   shownMessage,
+                  linkStyle: mine
+                      ? const TextStyle(
+                          color: Colors.white,
+                          decoration: TextDecoration.underline,
+                          decorationColor: Colors.white70,
+                        )
+                      : null,
                   style: TextStyle(
                     color: fg,
                     height: 1.38,
@@ -3387,6 +3427,7 @@ class _ChatScreenState extends State<ChatScreen> {
             if (reply != null) _replyBanner(reply),
             if (pendingImages.isNotEmpty) _pendingImagesBanner(),
             if (pendingVideo != null) _pendingVideoBanner(),
+            if (_pendingShare != null) _pendingShareBanner(),
             if (!showStickers && !recording && _suggestions.isNotEmpty)
               _suggestionsBar(),
             if (showStickers) _stickerBar(),
@@ -3446,7 +3487,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       }
                       if (value.text.trim().isEmpty &&
                           pendingImages.isEmpty &&
-                          pendingVideo == null) {
+                          pendingVideo == null &&
+                          _pendingShare == null) {
                         return IconButton(
                           tooltip: 'Голосовое сообщение',
                           onPressed: uploading || sending || busySticker
@@ -3597,6 +3639,52 @@ class _ChatScreenState extends State<ChatScreen> {
               minHeight: 4,
               backgroundColor: soft,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _pendingShareBanner() {
+    final a = _pendingShare;
+    if (a == null) return const SizedBox.shrink();
+    final type = text(a, ['type']).toLowerCase();
+    final isPost = type == 'post';
+    final data = asMap(a['data']);
+    final user = asMap(data['user']);
+    final nick = text(user, ['nickname'], text(data, ['nickname']));
+    final snippet = isPost
+        ? text(data, ['text', 'caption', 'message'])
+        : text(data, ['secret', 'text', 'message']);
+    final label = isPost ? 'Публикация' : 'Секрет';
+    final title = [
+      label,
+      if (nick.isNotEmpty) '@$nick',
+      if (snippet.isNotEmpty) snippet.replaceAll('\n', ' '),
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6, left: 6, right: 6),
+      child: Row(
+        children: [
+          Icon(
+            isPost ? Icons.article_outlined : Icons.lock_outline,
+            size: 18,
+            color: muted,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Убрать вложение',
+            visualDensity: VisualDensity.compact,
+            onPressed: () => setState(() => _pendingShare = null),
+            icon: const Icon(Icons.close, size: 18, color: muted),
           ),
         ],
       ),

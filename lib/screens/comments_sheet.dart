@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../api.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
+import '../widgets/linkified_text.dart';
 
 Future<void> showCommentsSheet(
   BuildContext context, {
@@ -86,10 +87,28 @@ class _CommentsSheetState extends State<CommentsSheet> {
     return raw.whereType<Map>().map(asMap).toList();
   }
 
+  /// Вложенные ответы, которые пришли вместе с комментарием.
+  ///
+  /// Важно вернуть те же самые словари, что лежат в `m['replys']`, а не их
+  /// копии: иначе отметка «нравится», правка и другие изменения в ответе
+  /// меняют только временную копию, и после перерисовки состояние кнопки
+  /// возвращается к прежнему (лайк с ответа не убирается, пока не
+  /// перезагрузить комментарии).
   List<Map<String, dynamic>> _inlineReplies(Map<String, dynamic> m) {
     final raw = m['replys'];
-    if (raw is List) return raw.whereType<Map>().map(asMap).toList();
-    return [];
+    if (raw is! List) return [];
+    final out = <Map<String, dynamic>>[];
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is Map<String, dynamic>) {
+        out.add(item);
+      } else if (item is Map) {
+        final converted = Map<String, dynamic>.from(item);
+        raw[i] = converted;
+        out.add(converted);
+      }
+    }
+    return out;
   }
 
   int _repliesTotal(Map<String, dynamic> m) {
@@ -304,7 +323,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
 
   Future<void> _edit(Map<String, dynamic> c) async {
     final id = _idOf(c);
-    if (id.isEmpty || widget.secret) return;
+    if (id.isEmpty) return;
     final controller =
         TextEditingController(text: text(c, ['comment', 'text']));
     final value = await showDialog<String>(
@@ -333,7 +352,11 @@ class _CommentsSheetState extends State<CommentsSheet> {
     controller.dispose();
     if (value == null || value.isEmpty || !mounted) return;
     try {
-      await Api.editComment(id, value);
+      if (widget.secret) {
+        await Api.editSecretComment(id, value);
+      } else {
+        await Api.editComment(id, value);
+      }
       if (!mounted) return;
       setState(() {
         c['comment'] = value;
@@ -366,28 +389,31 @@ class _CommentsSheetState extends State<CommentsSheet> {
       showModalBottomSheet<int>(
         context: context,
         backgroundColor: panel,
+        isScrollControlled: true,
         builder: (ctx) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('Пожаловаться на комментарий',
-                    style: TextStyle(fontWeight: FontWeight.w800)),
-              ),
-              ListTile(
-                title: const Text('Спам или реклама'),
-                onTap: () => Navigator.pop(ctx, 1),
-              ),
-              ListTile(
-                title: const Text('Оскорбление или травля'),
-                onTap: () => Navigator.pop(ctx, 2),
-              ),
-              ListTile(
-                title: const Text('Запрещённый контент'),
-                onTap: () => Navigator.pop(ctx, 3),
-              ),
-            ],
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Пожаловаться на комментарий',
+                      style: TextStyle(fontWeight: FontWeight.w800)),
+                ),
+                ListTile(
+                  title: const Text('Спам или реклама'),
+                  onTap: () => Navigator.pop(ctx, 1),
+                ),
+                ListTile(
+                  title: const Text('Оскорбление или травля'),
+                  onTap: () => Navigator.pop(ctx, 2),
+                ),
+                ListTile(
+                  title: const Text('Запрещённый контент'),
+                  onTap: () => Navigator.pop(ctx, 3),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -399,45 +425,48 @@ class _CommentsSheetState extends State<CommentsSheet> {
             text(c, ['user_id']) == widget.myId) ||
         text(asMap(c['user']), ['id']) == widget.myId;
     final canDelete = truthy(c['canDelete']) || own;
-    final canEdit = !widget.secret && own;
+    final canEdit = own;
     final liked = truthy(c['liked']);
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: panel,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.reply_rounded),
-              title: const Text('Ответить'),
-              onTap: () => Navigator.pop(ctx, 'reply'),
-            ),
-            ListTile(
-              leading: Icon(liked
-                  ? Icons.favorite_rounded
-                  : Icons.favorite_border_rounded),
-              title: Text(liked ? 'Убрать отметку' : 'Нравится'),
-              onTap: () => Navigator.pop(ctx, 'like'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.flag_outlined),
-              title: const Text('Пожаловаться'),
-              onTap: () => Navigator.pop(ctx, 'complain'),
-            ),
-            if (canEdit)
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
               ListTile(
-                leading: const Icon(Icons.edit_outlined),
-                title: const Text('Редактировать'),
-                onTap: () => Navigator.pop(ctx, 'edit'),
+                leading: const Icon(Icons.reply_rounded),
+                title: const Text('Ответить'),
+                onTap: () => Navigator.pop(ctx, 'reply'),
               ),
-            if (canDelete)
               ListTile(
-                leading: const Icon(Icons.delete_outline),
-                title: const Text('Удалить'),
-                onTap: () => Navigator.pop(ctx, 'delete'),
+                leading: Icon(liked
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_border_rounded),
+                title: Text(liked ? 'Убрать отметку' : 'Нравится'),
+                onTap: () => Navigator.pop(ctx, 'like'),
               ),
-          ],
+              ListTile(
+                leading: const Icon(Icons.flag_outlined),
+                title: const Text('Пожаловаться'),
+                onTap: () => Navigator.pop(ctx, 'complain'),
+              ),
+              if (canEdit)
+                ListTile(
+                  leading: const Icon(Icons.edit_outlined),
+                  title: const Text('Редактировать'),
+                  onTap: () => Navigator.pop(ctx, 'edit'),
+                ),
+              if (canDelete)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline),
+                  title: const Text('Удалить'),
+                  onTap: () => Navigator.pop(ctx, 'delete'),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -708,7 +737,7 @@ class _CommentsSheetState extends State<CommentsSheet> {
             ],
           ),
           const SizedBox(height: 7),
-          Text(
+          LinkifiedText(
             body,
             style: TextStyle(fontSize: nested ? 13 : 14, height: 1.45),
           ),

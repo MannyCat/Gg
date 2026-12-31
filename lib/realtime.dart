@@ -230,13 +230,24 @@ class Realtime {
     _dispatch(channel, event, data);
   }
 
+  /// Приложение действительно на переднем плане: только в этом состоянии
+  /// Dart показывает всплывающие уведомления и отмечает сообщения увиденными.
+  /// В фоне этим занимается нативная служба; если Dart успеет получить
+  /// Pusher-событие в фоне и пометит его увиденным, системное уведомление
+  /// будет потеряно.
+  bool get _isForegroundActive {
+    if (!_foreground) return false;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
+
   /// Передаёт событие подписчикам канала. Для `msg` заодно запоминает
   /// id последнего сообщения, чтобы опрос не показал уведомление дважды,
   /// если Pusher всё-таки доставил событие раньше.
   void _dispatch(String channel, String event, dynamic data) {
     if (event == _eventMsg && data is Map) {
       final map = Map<String, dynamic>.from(data);
-      if (_inboxInitialized) {
+      if (_inboxInitialized && _isForegroundActive) {
         final circleId = channel.startsWith('private-user-')
             ? text(map, ['id_circle', 'circle_id', 'chat_id', 'dialog_id'])
             : channel.startsWith('private-')
@@ -478,6 +489,9 @@ class Realtime {
       final raw = await Api.dialogs(limit: 30, type: 0)
           .timeout(const Duration(seconds: 10));
       if (_inboxUserId != userId) return;
+      // Пока шёл запрос, приложение могли свернуть. Не помечаем сообщения
+      // увиденными и не шлём события — их подхватит фоновая служба.
+      if (!_isForegroundActive) return;
       final wasInitialized = _inboxInitialized;
       final dialogs = raw.whereType<Map>().map(asMap).toList();
       final nextIds = <String, String>{};

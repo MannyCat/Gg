@@ -6,6 +6,7 @@ import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
 import '../widgets/auto_load_more.dart';
+import '../widgets/linkified_text.dart';
 import '../widgets/post_card.dart';
 import '../widgets/profile_posts.dart';
 import 'chat_screen.dart';
@@ -435,7 +436,7 @@ class _PublicProfileState extends State<PublicProfile> {
             ),
             if (about.isNotEmpty) ...[
               const SizedBox(height: 16),
-              Text(
+              LinkifiedText(
                 about,
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white70, height: 1.5),
@@ -444,12 +445,19 @@ class _PublicProfileState extends State<PublicProfile> {
             if (url.isNotEmpty) ...[
               const SizedBox(height: 8),
               Center(
-                child: Text(
+                child: LinkifiedText(
                   url,
+                  forceLink: true,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     color: Colors.lightBlueAccent,
                     fontSize: 12,
+                  ),
+                  linkStyle: const TextStyle(
+                    color: Colors.lightBlueAccent,
+                    fontSize: 12,
+                    decoration: TextDecoration.underline,
+                    decorationColor: Colors.lightBlueAccent,
                   ),
                 ),
               ),

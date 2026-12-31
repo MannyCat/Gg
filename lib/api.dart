@@ -1159,6 +1159,10 @@ class Api {
   static Future<void> deleteSecretComment(Object id) =>
       _voidApi('/secrets/comments/${_seg(id)}', method: 'DELETE');
 
+  static Future<void> editSecretComment(Object id, String text) =>
+      _voidApi('/secrets/comments/${_seg(id)}',
+          method: 'PUT', query: {'comment': text});
+
   static Future<void> likeSecretComment(Object id) =>
       _voidApi('/scomments/${_seg(id)}/like', method: 'POST');
 
@@ -1185,6 +1189,7 @@ class Api {
     int limit = 20,
     int type = 0,
     String? q,
+    bool my = false,
     Object? lastMsgTime,
   }) async =>
       listPayload(await _msg('/dialogs',
@@ -1192,6 +1197,7 @@ class Api {
             'type': type,
             'limit': limit,
             'q': q,
+            'my': my ? 1 : null,
             'last_msg_time': lastMsgTime,
           })));
 

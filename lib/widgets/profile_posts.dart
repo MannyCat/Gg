@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../settings.dart';
 import '../util.dart';
 import '../vk_video.dart';
+import 'linkified_text.dart';
 import 'post_card.dart';
 
 /// Переключатель вида записей в профиле: «лентой» или «плитками».
@@ -160,7 +161,7 @@ class ProfilePostTile extends StatelessWidget {
       if (caption.trim().isNotEmpty) {
         return Padding(
           padding: const EdgeInsets.all(9),
-          child: Text(
+          child: LinkifiedText(
             caption.trim(),
             maxLines: 5,
             overflow: TextOverflow.ellipsis,

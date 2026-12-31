@@ -12,6 +12,8 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -26,10 +28,21 @@ import java.net.URL
 object NeoNotify {
     const val PREFS = "neo_notify"
     const val CHANNEL_SERVICE = "neo_service"
-    const val CHANNEL_MESSAGES = "neo_messages"
+    // Версия в id канала нужна, чтобы звук и вибрация применились и у тех,
+    // у кого старые каналы уже были созданы (настройки канала в Android
+    // после создания приложением не меняются). v3 создаётся заново, а
+    // neo_messages и neo_messages_v2 удаляются.
+    const val CHANNEL_MESSAGES = "neo_messages_v3"
+    val LEGACY_CHANNEL_MESSAGES = listOf("neo_messages", "neo_messages_v2")
     const val SERVICE_NOTICE_ID = 7001
-    const val POLL_INTERVAL_MS = 15_000L
+    const val POLL_INTERVAL_MS = 10_000L
     const val CHAT_NOTICE_BASE = 10000
+
+    /// Приложение сейчас на переднем плане (опрос и всплывающие уведомления
+    /// делает Dart). Хранится в памяти процесса, чтобы после перезагрузки
+    /// или перезапуска службы не осталось устаревшего «видимо».
+    @Volatile
+    var appVisible: Boolean = false
 
     fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -50,6 +63,16 @@ object NeoNotify {
             channel.setSound(null, null)
             nm.createNotificationChannel(channel)
         }
+        // Старые каналы могли остаться без звука — убираем их, вместо них
+        // будет создан CHANNEL_MESSAGES с явным звуком и вибрацией.
+        for (legacy in LEGACY_CHANNEL_MESSAGES) {
+            try {
+                if (nm.getNotificationChannel(legacy) != null) {
+                    nm.deleteNotificationChannel(legacy)
+                }
+            } catch (_: Exception) {
+            }
+        }
         if (nm.getNotificationChannel(CHANNEL_MESSAGES) == null) {
             val channel = NotificationChannel(
                 CHANNEL_MESSAGES,
@@ -58,17 +81,54 @@ object NeoNotify {
             )
             channel.description = "Уведомления о новых сообщениях в беседах"
             channel.enableVibration(true)
+            channel.vibrationPattern = longArrayOf(0, 300, 150, 300)
+            channel.enableLights(true)
+            channel.lightColor = Color.parseColor("#4C8DFF")
+            channel.setShowBadge(true)
+            val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            if (sound != null) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                channel.setSound(sound, attrs)
+            }
             nm.createNotificationChannel(channel)
         }
     }
 
+    /// Разрешено ли приложению показывать уведомления (и разрешение Android
+    /// 13+, и системный переключатель уведомлений приложения).
     fun notificationsAllowed(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            return context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
+            ) {
+                return false
+            }
         }
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        return nm.areNotificationsEnabled()
+        return try {
+            nm.areNotificationsEnabled()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /// Короткий звук нового сообщения, когда приложение открыто (системное
+    /// уведомление в этот момент не показывается, а верхнее всплывающее
+    /// уведомление само по себе звука не издаёт).
+    fun playNotificationSound(context: Context) {
+        try {
+            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) ?: return
+            val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
+            ringtone.audioAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            ringtone.play()
+        } catch (_: Exception) {
+        }
     }
 
     fun configure(
@@ -94,6 +154,12 @@ object NeoNotify {
             // Для бесед, у которых только что отключили уведомления,
             // убираем уже показанные системные уведомления.
             for (chatId in muted) cancelChat(context, chatId)
+            // Служба теперь работает и на переднем плане (опрос в это время
+            // не идёт), чтобы Android не запретил её запуск из фона. Пока
+            // приложение открыто, она просто ждёт; при уходе в фон сразу
+            // начинает опрос.
+            NeoNotify.appVisible = true
+            NeoNotifyService.start(context)
         }
     }
 
@@ -167,10 +233,12 @@ object NeoNotify {
     }
 }
 
-// Фоновая служба системных уведомлений. Запускается, когда приложение
-// уходит в фон, и раз в 15 секунд проверяет `/dialogs`: о новых сообщениях
-// (кроме своих и бесед с отключёнными уведомлениями) показывает системное
-// уведомление. Нажатие на уведомление открывает нужный чат.
+// Фоновая служба системных уведомлений. Запускается, пока приложение ещё
+// на переднем плане (из NeoNotify.configure), и, как только приложение
+// ушло в фон (NeoNotify.appVisible = false), раз в 10 секунд проверяет
+// `/dialogs`: о новых сообщениях (кроме своих и бесед с отключёнными
+// уведомлениями) показывает системное уведомление. Нажатие на уведомление
+// открывает нужный чат.
 class NeoNotifyService : Service() {
     @Volatile
     private var running = false
@@ -211,7 +279,6 @@ class NeoNotifyService : Service() {
         }
         if (!running) {
             running = true
-            acquireWakeLock()
             thread = Thread({ pollLoop() }, "neo-notify-poll").also { it.start() }
         }
         return START_STICKY
@@ -221,15 +288,12 @@ class NeoNotifyService : Service() {
         running = false
         thread?.interrupt()
         thread = null
-        try {
-            wakeLock?.let { if (it.isHeld) it.release() }
-        } catch (_: Exception) {
-        }
-        wakeLock = null
+        releaseWakeLock()
         super.onDestroy()
     }
 
     private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(
@@ -243,15 +307,37 @@ class NeoNotifyService : Service() {
         }
     }
 
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Exception) {
+        }
+        wakeLock = null
+    }
+
     private fun pollLoop() {
         while (running) {
+            // Пока приложение открыто, опросом и всплывающими уведомлениями
+            // занимается Dart. Ждём здесь и сразу начинаем опрос, как только
+            // приложение ушло в фон. Wake lock нужен только в фоне, чтобы
+            // не расходовать батарею, пока приложение открыто.
+            if (NeoNotify.appVisible) {
+                releaseWakeLock()
+                try {
+                    Thread.sleep(500L)
+                } catch (_: InterruptedException) {
+                    return
+                }
+                continue
+            }
+            acquireWakeLock()
             try {
                 pollOnce()
             } catch (_: Exception) {
             }
             if (!running) break
             var waited = 0L
-            while (running && waited < NeoNotify.POLL_INTERVAL_MS) {
+            while (running && waited < NeoNotify.POLL_INTERVAL_MS && !NeoNotify.appVisible) {
                 try {
                     Thread.sleep(500L)
                 } catch (_: InterruptedException) {
@@ -263,11 +349,15 @@ class NeoNotifyService : Service() {
     }
 
     private fun pollOnce() {
+        if (NeoNotify.appVisible) return
         val prefs = NeoNotify.prefs(this)
-        if (!prefs.getBoolean("enabled", true)) return
         val token = prefs.getString("token", "").orEmpty()
-        if (token.isEmpty()) return
-        if (!NeoNotify.notificationsAllowed(this)) return
+        if (!prefs.getBoolean("enabled", true) || token.isEmpty() ||
+            !NeoNotify.notificationsAllowed(this)
+        ) {
+            stopSelf()
+            return
+        }
 
         val body = fetchDialogs(token) ?: return
         val root = try {
@@ -305,13 +395,21 @@ class NeoNotifyService : Service() {
             if (!initialized) continue
 
             val user = last.optJSONObject("user")
-            val msgNick = last.optString("nickname", user?.optString("nickname", "") ?: "")
+            // В last_message может быть пустая строка nickname — тогда
+            // берём ник из вложенного user, а не считаем поле отсутствующим.
+            val msgNick = firstNonEmpty(
+                last.optString("nickname", ""),
+                user?.optString("nickname", "") ?: ""
+            )
             val mine = nick.isNotEmpty() && msgNick.equals(nick, ignoreCase = true)
             if (mine || muted.contains(circleId)) continue
             showMessageNotification(dialog, last, circleId, msgId)
         }
 
-        if (changed) {
+        // Если опрос прошёл успешно, базовая линия запомнена даже при
+        // пустом списке бесед — иначе самое первое новое сообщение
+        // в новом аккаунте было бы принято за начальную загрузку.
+        if (changed || !initialized) {
             prefs.edit()
                 .putString("seen", seen.toString())
                 .putBoolean("seen_initialized", true)
@@ -344,14 +442,29 @@ class NeoNotifyService : Service() {
         }
     }
 
+    private fun firstNonEmpty(vararg values: String?): String {
+        for (value in values) {
+            if (!value.isNullOrBlank()) return value
+        }
+        return ""
+    }
+
     private fun showMessageNotification(
         dialog: JSONObject,
         last: JSONObject,
         circleId: String,
         msgId: String
     ) {
-        val nick = last.optString("nickname", dialog.optString("nickname", ""))
-        val name = last.optString("name", "")
+        val user = last.optJSONObject("user")
+        val nick = firstNonEmpty(
+            last.optString("nickname", ""),
+            user?.optString("nickname", "") ?: "",
+            dialog.optString("nickname", "")
+        )
+        val name = firstNonEmpty(
+            last.optString("name", ""),
+            user?.optString("name", "") ?: ""
+        )
         val dialogTitle = dialog.optString("title", "")
         val personal = dialog.optInt("personal", 0) == 1 || last.optInt("personal", 0) == 1
         val fallbackTitle = when {
@@ -395,7 +508,7 @@ class NeoNotifyService : Service() {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = NotificationCompat.Builder(this, NeoNotify.CHANNEL_MESSAGES)
+        val builder = NotificationCompat.Builder(this, NeoNotify.CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_stat_neo)
             .setColor(Color.parseColor("#4C8DFF"))
             .setContentTitle(who)
@@ -405,8 +518,14 @@ class NeoNotifyService : Service() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setVibrate(longArrayOf(0, 300, 150, 300))
+            .setLights(Color.parseColor("#4C8DFF"), 500, 1500)
             .setContentIntent(pending)
-            .build()
+        // На Android 8+ звук берётся из канала, но на старых версиях
+        // явно задаём его и в самом уведомлении.
+        val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        if (sound != null) builder.setSound(sound)
+        val notification = builder.build()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         try {
             nm.notify(NeoNotify.chatNoticeId(circleId), notification)

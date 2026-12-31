@@ -90,6 +90,10 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "requestPermission" -> requestNotificationPermission(result)
+                    "playSound" -> {
+                        NeoNotify.playNotificationSound(this)
+                        result.success(true)
+                    }
                     "openNotificationSettings" -> {
                         try {
                             val settings = Intent(
@@ -134,15 +138,27 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Уходя в фон, запускаем фоновый опрос сообщений: пока активность
-        // ещё на переднем плане, Android разрешает старт foreground-службы.
+        // Активность уходит в фон: разрешаем фоновой службе опрос и
+        // запускаем её, если она ещё не работает.
+        NeoNotify.appVisible = false
+        NeoNotifyService.start(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Экран мог погаснуть или активность скрылась без onPause на
+        // некоторых прошивках — в любом случае опрос должен идти в службе.
+        NeoNotify.appVisible = false
         NeoNotifyService.start(this)
     }
 
     override fun onResume() {
         super.onResume()
-        // В приложении уведомления показывает сам Dart, фоновая служба не нужна.
-        NeoNotifyService.stop(this)
+        // Приложение снова открыто: опрос и всплывающие уведомления делает
+        // Dart, а фоновая служба (если уже запущена) просто ждёт в фоне.
+        // Не останавливаем её, чтобы Android не запретил повторный запуск
+        // foreground-службы при следующем уходе в фон.
+        NeoNotify.appVisible = true
     }
 
     private fun requestNotificationPermission(result: MethodChannel.Result) {

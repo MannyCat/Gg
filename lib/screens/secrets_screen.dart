@@ -5,6 +5,8 @@ import '../api.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
+import '../widgets/linkified_text.dart';
+import '../widgets/share_sheet.dart';
 import 'comments_sheet.dart';
 
 /// Вкладка «Секреты»: GET /secrets с фильтрами «Не все», «Все», «Сохранённые».
@@ -383,7 +385,7 @@ class SecretsTabState extends State<SecretsTab> {
                   const SizedBox(height: 10),
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: Text(
+                    child: LinkifiedText(
                       body,
                       maxLines: 10,
                       overflow: TextOverflow.ellipsis,
@@ -525,17 +527,29 @@ class SecretsTabState extends State<SecretsTab> {
   Future<void> _repostSecret(Map<String, dynamic> s) async {
     final id = _idOf(s);
     if (id.isEmpty) return;
+    final pick = await showShareSheet(context);
+    if (pick == null || !mounted) return;
+    if (pick.action == ShareAction.copyLink) {
+      await _copySecretLink(s);
+      return;
+    }
+    if (pick.action == ShareAction.dialog) {
+      final dialog = pick.dialog;
+      if (dialog == null) return;
+      await openSharedInDialog(context, dialog, sharedSecretAttachment(s));
+      return;
+    }
     final controller = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: panel,
-        title: const Text('Поделиться секретом'),
+        title: const Text('В своей ленте'),
         content: TextField(
           controller: controller,
           maxLength: 255,
           maxLines: 3,
-          decoration: dec('Комментарий (необязательно)'),
+          decoration: dec('Напишите свой комментарий'),
         ),
         actions: [
           TextButton(
@@ -555,7 +569,7 @@ class SecretsTabState extends State<SecretsTab> {
     try {
       await Api.repostSecret(id, comment: comment);
       if (mounted) {
-        snack(context, 'Репост опубликован.');
+        snack(context, 'Репост опубликован в вашей ленте.');
         reload();
       }
     } catch (e) {
@@ -769,17 +783,29 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
     if (s == null || busy) return;
     final id = text(s, ['id']);
     if (id.isEmpty) return;
+    final pick = await showShareSheet(context);
+    if (pick == null || !mounted) return;
+    if (pick.action == ShareAction.copyLink) {
+      await _copyLink();
+      return;
+    }
+    if (pick.action == ShareAction.dialog) {
+      final dialog = pick.dialog;
+      if (dialog == null) return;
+      await openSharedInDialog(context, dialog, sharedSecretAttachment(s));
+      return;
+    }
     final controller = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: panel,
-        title: const Text('Поделиться секретом'),
+        title: const Text('В своей ленте'),
         content: TextField(
           controller: controller,
           maxLength: 255,
           maxLines: 3,
-          decoration: dec('Комментарий (необязательно)'),
+          decoration: dec('Напишите свой комментарий'),
         ),
         actions: [
           TextButton(
@@ -799,7 +825,7 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
     setState(() => busy = true);
     try {
       await Api.repostSecret(id, comment: comment);
-      if (mounted) snack(context, 'Репост опубликован.');
+      if (mounted) snack(context, 'Репост опубликован в вашей ленте.');
     } catch (e) {
       if (mounted) snack(context, cleanError(e));
     } finally {
@@ -929,8 +955,9 @@ class _SecretDetailScreenState extends State<SecretDetailScreen> {
               ],
             ),
             const SizedBox(height: 16),
-            SelectableText(
+            LinkifiedText(
               bodyText,
+              selectable: true,
               style: const TextStyle(fontSize: 18, height: 1.55),
             ),
             if (tags.isNotEmpty) ...[

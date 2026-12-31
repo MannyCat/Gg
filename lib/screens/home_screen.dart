@@ -218,6 +218,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final id = myId;
     final token = await Api.token();
     if (token == null || token.isEmpty || id == null || id.isEmpty) return;
+    // Сначала спрашиваем системное разрешение (Android 13+), и только
+    // потом передаём данные службе: иначе configure не сможет запустить
+    // фоновую службу до выдачи разрешения, и уведомления не заработают
+    // до следующего перезапуска приложения.
+    if (askPermission &&
+        AppSettings.notificationsEnabled.value &&
+        !_askedNotifyPermission) {
+      _askedNotifyPermission = true;
+      final ok = await NeoNotify.requestPermission();
+      if (!ok) {
+        await AppSettings.setNotificationsEnabled(false);
+      }
+    }
     final nick = me == null ? '' : text(me!, ['nickname']);
     await NeoNotify.configure(
       token: token,
@@ -226,15 +239,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       enabled: AppSettings.notificationsEnabled.value,
       muted: AppSettings.mutedChats.value,
     );
-    if (askPermission &&
-        AppSettings.notificationsEnabled.value &&
-        !_askedNotifyPermission) {
-      _askedNotifyPermission = true;
-      final ok = await NeoNotify.requestPermission();
-      if (!ok && mounted) {
-        await AppSettings.setNotificationsEnabled(false);
-      }
-    }
   }
 
   Future<void> _consumeNotificationTap() async {
@@ -277,6 +281,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _onInboxMessage(Map<String, dynamic> data) {
     if (!mounted) return;
+    // В фоне верхнее всплывающее уведомление не показываем: там работает
+    // системная служба, а Dart не должен помечать сообщение увиденным.
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
     if (!AppSettings.notificationsEnabled.value) return;
     if (truthy(data['my'])) return;
     final circleId = text(
@@ -370,6 +378,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     _messageNotice = entry;
     overlay.insert(entry);
+    if (Platform.isAndroid) NeoNotify.playSound();
   }
 
   void _openChatFromNotification({

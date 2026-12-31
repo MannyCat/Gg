@@ -29,6 +29,12 @@ class NeoNotify {
     await _invoke<bool>('openNotificationSettings');
   }
 
+  /// Короткий звук нового сообщения, когда приложение открыто (верхнее
+  /// всплывающее уведомление само по себе звука не издаёт).
+  static Future<void> playSound() async {
+    await _invoke<bool>('playSound');
+  }
+
   /// Передаёт фону данные для опроса: токен, пользователя, ник, общий
   /// выключатель и беседы с отключёнными уведомлениями.
   static Future<void> configure({

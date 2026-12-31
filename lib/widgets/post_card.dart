@@ -7,8 +7,10 @@ import '../screens/profile_screen.dart';
 import '../util.dart';
 import '../vk_video.dart';
 import 'image_viewer.dart';
+import 'linkified_text.dart';
 import 'app_spinner.dart';
 import 'app_text_scale.dart';
+import 'share_sheet.dart';
 import 'video_view.dart';
 
 class PostCard extends StatefulWidget {
@@ -197,17 +199,29 @@ class _PostCardState extends State<PostCard> {
 
   Future<void> _repost() async {
     if (id.isEmpty || busyOther) return;
+    final pick = await showShareSheet(context);
+    if (pick == null || !mounted) return;
+    if (pick.action == ShareAction.copyLink) {
+      await _copyLink();
+      return;
+    }
+    if (pick.action == ShareAction.dialog) {
+      final dialog = pick.dialog;
+      if (dialog == null) return;
+      await openSharedInDialog(context, dialog, sharedPostAttachment(post));
+      return;
+    }
     final controller = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: panel,
-        title: const Text('Поделиться записью'),
+        title: const Text('В своей ленте'),
         content: TextField(
           controller: controller,
           maxLength: 255,
           maxLines: 3,
-          decoration: dec('Комментарий к репосту (необязательно)'),
+          decoration: dec('Напишите свой комментарий'),
         ),
         actions: [
           TextButton(
@@ -228,7 +242,7 @@ class _PostCardState extends State<PostCard> {
     try {
       await Api.repostPost(id, comment: comment);
       if (mounted) {
-        snack(context, 'Репост опубликован.');
+        snack(context, 'Репост опубликован в вашей ленте.');
         widget.onChanged?.call();
         widget.onReposted?.call();
       }
@@ -470,7 +484,7 @@ class _PostCardState extends State<PostCard> {
                           if (repostComment.isNotEmpty)
                             Padding(
                               padding: const EdgeInsets.only(top: 5),
-                              child: Text(
+                              child: LinkifiedText(
                                 repostComment,
                                 maxLines: 4,
                                 overflow: TextOverflow.ellipsis,
@@ -643,7 +657,7 @@ class _PostCardState extends State<PostCard> {
                   if (shownCaption.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: Text(
+                      child: LinkifiedText(
                         shownCaption,
                         maxLines: widget.detail ? null : 6,
                         overflow: widget.detail ? null : TextOverflow.ellipsis,

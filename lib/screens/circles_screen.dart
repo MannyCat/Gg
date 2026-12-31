@@ -10,6 +10,7 @@ import '../settings.dart';
 import '../util.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/app_text_scale.dart';
+import '../widgets/linkified_text.dart';
 import 'chat_screen.dart';
 import 'profile_screen.dart';
 
@@ -1121,14 +1122,20 @@ class _CircleScreenState extends State<CircleScreen> {
           ),
           if (desc.isNotEmpty) ...[
             const SizedBox(height: 16),
-            Text(desc,
+            LinkifiedText(desc,
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white70, height: 1.5)),
           ],
           if (url.isNotEmpty) ...[
             const SizedBox(height: 8),
             Center(
-              child: Text(url,
+              child: LinkifiedText(url,
+                  forceLink: true,
+                  linkStyle: const TextStyle(
+                      color: Colors.lightBlueAccent,
+                      fontSize: 12,
+                      decoration: TextDecoration.underline,
+                      decorationColor: Colors.lightBlueAccent),
                   style: const TextStyle(
                       color: Colors.lightBlueAccent, fontSize: 12)),
             ),
@@ -1804,7 +1811,7 @@ class _CircleRequestsSheetState extends State<CircleRequestsSheet> {
                     if (text(r, ['request', 'message']).isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: 3),
-                        child: Text(text(r, ['request', 'message'])),
+                        child: LinkifiedText(text(r, ['request', 'message'])),
                       ),
                   ],
                 ),
